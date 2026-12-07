@@ -1,0 +1,6 @@
+{
+  "_note": "POC subset. Groups = Company IDs, countries = Geography IDs. Edit freely; the workbook still decides what is enabled.",
+  "groups": ["CAP-036", "CAP-125", "CAP-019", "CAP-026", "CAP-041", "CAP-070", "CAP-016", "CAP-025",
+             "CAP-037", "CAP-121", "CAP-128", "CAP-155", "CAP-175", "CAP-180", "CAP-084"],
+  "countries": ["GEO-001", "GEO-077", "GEO-074", "GEO-036", "GEO-016"]
+}

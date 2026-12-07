@@ -20,10 +20,51 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--validate-only", action="store_true", help="load and validate, then exit")
     p.add_argument("--dry-run", action="store_true",
                    help="print planned queries and estimated Parallel.ai calls; no network calls")
+    p.add_argument("--poc", action="store_true",
+                   help="use the POC subset in config/poc_subset.json (overrides --groups/--countries)")
     p.add_argument("--groups", help="subset: comma-separated Company IDs or group names")
     p.add_argument("--countries", help="subset: comma-separated Geography IDs, ISO codes or names")
+    p.add_argument("--collect", action="store_true",
+                   help="run enabled google_news_rss queries (live network) and store results")
+    p.add_argument("--db", default="sqlite:///data/news_monitor.sqlite", help="SQLAlchemy database URL")
+    p.add_argument("--max-queries", type=int, default=0, help="safety cap on queries this run (0 = no cap)")
     p.add_argument("--show", type=int, default=25, help="queries to list in dry-run (0 = all)")
     return p.parse_args(argv)
+
+
+def run_collect(wb, args) -> int:
+    """Phase 2: free Google News RSS collection for the (optionally subset) plan."""
+    from src.collectors.google_news_rss import collect_google_news
+    from src.collectors.http import PoliteFetcher
+    from src.storage.db import Store
+
+    rt = wb.runtime
+    if rt["RUN_MODE"] == "production" and rt.user_agent_is_placeholder:
+        print("Refusing live run: USER_AGENT in Runtime Config still has the 'contact-email' "
+              "placeholder. Put a real contact there first.", file=sys.stderr)
+        return 3
+    if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
+        print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
+        return 3
+    plan = build_plan(wb, args.groups, args.countries)
+    queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
+    if args.max_queries:
+        queries = queries[: args.max_queries]
+    print(f"Collecting {len(queries)} google_news_rss queries "
+          f"({len(plan.queries) - len(queries)} other planned rows not run in this phase)")
+    fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
+                            rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
+    store = Store(args.db)
+    run_id = store.start_run(f"groups={args.groups} countries={args.countries}")
+    stats = collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
+    store.finish_run(run_id)
+    print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "
+          f"articles={stats.articles_found} new={stats.articles_new} "
+          f"outside_lookback={stats.outside_lookback} robots_blocked={stats.robots_blocked} "
+          f"errors={stats.errors}")
+    for m in stats.error_messages[:10]:
+        print(f"  error: {m}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,6 +72,10 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # native-script names must print on Windows consoles
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    if args.poc:
+        import json
+        poc = json.load(open("config/poc_subset.json", encoding="utf-8"))
+        args.groups, args.countries = ",".join(poc["groups"]), ",".join(poc["countries"])
     load_dotenv()  # reads .env (PARALLEL_API_KEY); the key is never printed
     try:
         wb = load_workbook(args.workbook)
@@ -50,8 +95,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.validate_only:
         return 0
+    if args.collect and not args.dry_run:
+        return run_collect(wb, args)
     if not args.dry_run:
-        print("Phase 1 supports --validate-only and --dry-run only (collectors arrive in Phase 2).")
+        print("Use --validate-only, --dry-run or --collect.")
         return 0
 
     plan = build_plan(wb, args.groups, args.countries)

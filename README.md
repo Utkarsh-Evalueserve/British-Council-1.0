@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 1 (setup, workbook loader, validation, dry-run).** Collectors arrive in later phases.
+**Status: Phase 2 (Google News RSS collector + SQLite storage, POC subset).**
 
 ## Setup
 1. Install Python 3.11+.
@@ -20,3 +20,11 @@ Company-Country Matrix row to Yes) and re-run. Nothing is hardcoded.
 
 ## Before any live run
 Replace `contact-email` in the `USER_AGENT` row of the Runtime Config tab with a real contact.
+
+## Phase 2: collect (POC)
+```bash
+python main.py --poc --dry-run          # see the planned POC queries
+python main.py --poc --collect          # live run; results go to data/news_monitor.sqlite
+```
+The POC subset lives in `config/poc_subset.json`. A live run is refused until the USER_AGENT contact is set,
+and every fetch honours robots.txt. Each attempt (ok / blocked / error) is written to the `fetch_log` table.
