@@ -81,6 +81,11 @@ REL_TYPES = {
     "OWNED_OR_OPERATED_BY", "MONITORS_SCOPE_ENTITY", "HAS_OFFICIAL_NAME",
 }
 SOURCE_TYPES = {"google_news_rss", "official_site", "parallel_ai_fallback"}
+FEED_SHEET = "Publisher Feeds"  # added in Phase 2 (not in the original Schema tab)
+FEED_COLUMNS = [
+    "Feed ID", "Publisher", "Feed URL", "Language BCP-47", "Geography ID", "Enabled by Default?",
+    "Priority", "Cadence Hours", "Lookback Days", "Max Results", "Verification Status", "Notes",
+]
 PRIORITIES = {"High", "Medium", "Low"}
 MARKET_REL = {
     "Global baseline", "Home / primary market", "Named operating market",
@@ -122,6 +127,12 @@ def _read(path: Path) -> dict[str, pd.DataFrame]:
         df = raw[name].copy()
         df.columns = [str(c).strip() for c in df.columns]
         out[name] = df.dropna(how="all").reset_index(drop=True)
+    try:
+        feeds = pd.read_excel(path, sheet_name=FEED_SHEET, dtype=str, engine="openpyxl")
+        feeds.columns = [str(c).strip() for c in feeds.columns]
+        out[FEED_SHEET] = feeds.dropna(how="all").reset_index(drop=True)
+    except ValueError:
+        log.warning("No '%s' sheet in workbook; publisher RSS collection has no feeds", FEED_SHEET)
     # QA sheet has a title row and a header row, so read it headerless
     out["QA & Assumptions"] = pd.read_excel(
         path, sheet_name="QA & Assumptions", header=None, dtype=str, engine="openpyxl")
@@ -238,6 +249,24 @@ def load_workbook(path: str | Path) -> Workbook:
     for col in ("Cadence Hours", "Lookback Days", "Max Results", "Timeout Seconds"):
         if pd.to_numeric(sc[col], errors="coerce").isna().any():
             errors.append(f"Search Configuration.{col}: non-numeric or blank values")
+
+    if FEED_SHEET in sheets:
+        pf = sheets[FEED_SHEET]
+        absent = [c for c in FEED_COLUMNS if c not in pf.columns]
+        if absent:
+            errors.append(f"{FEED_SHEET}: missing column(s) {absent}")
+        else:
+            if pf["Feed ID"].isna().any() or pf["Feed ID"].duplicated().any():
+                errors.append(f"{FEED_SHEET}: blank or duplicate Feed ID")
+            _check_fk(pf, FEED_SHEET, "Geography ID", geos,
+                      "Country-Language Master.Geography ID", errors)
+            _check_enum(pf, FEED_SHEET, "Enabled by Default?", YESNO, errors)
+            _check_enum(pf, FEED_SHEET, "Priority", PRIORITIES, errors)
+            if (~pf["Feed URL"].fillna("").str.startswith("https://")).any():
+                errors.append(f"{FEED_SHEET}: every Feed URL must start with https://")
+            for col in ("Cadence Hours", "Lookback Days", "Max Results"):
+                if pd.to_numeric(pf[col], errors="coerce").isna().any():
+                    errors.append(f"{FEED_SHEET}.{col}: non-numeric or blank values")
 
     # Matrix pair uniqueness
     if mx.duplicated(["Company ID", "Geography ID"]).any():

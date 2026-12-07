@@ -26,6 +26,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--countries", help="subset: comma-separated Geography IDs, ISO codes or names")
     p.add_argument("--collect", action="store_true",
                    help="run enabled google_news_rss queries (live network) and store results")
+    p.add_argument("--source", choices=["publisher_rss", "google_news_rss"], default="publisher_rss",
+                   help="free source to collect (google_news_rss is blocked by its robots.txt)")
     p.add_argument("--db", default="sqlite:///data/news_monitor.sqlite", help="SQLAlchemy database URL")
     p.add_argument("--max-queries", type=int, default=0, help="safety cap on queries this run (0 = no cap)")
     p.add_argument("--show", type=int, default=25, help="queries to list in dry-run (0 = all)")
@@ -33,9 +35,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def run_collect(wb, args) -> int:
-    """Phase 2: free Google News RSS collection for the (optionally subset) plan."""
+    """Phase 2: free collection (publisher RSS by default) for the plan or POC subset."""
     from src.collectors.google_news_rss import collect_google_news
     from src.collectors.http import PoliteFetcher
+    from src.collectors.publisher_rss import collect_publisher_feeds
     from src.storage.db import Store
 
     rt = wb.runtime
@@ -43,27 +46,35 @@ def run_collect(wb, args) -> int:
         print("Refusing live run: USER_AGENT in Runtime Config still has the 'contact-email' "
               "placeholder. Put a real contact there first.", file=sys.stderr)
         return 3
-    if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
-        print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
-        return 3
     plan = build_plan(wb, args.groups, args.countries)
-    queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
-    if args.max_queries:
-        queries = queries[: args.max_queries]
-    print(f"Collecting {len(queries)} google_news_rss queries "
-          f"({len(plan.queries) - len(queries)} other planned rows not run in this phase)")
     fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
                             rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
     store = Store(args.db)
-    run_id = store.start_run(f"groups={args.groups} countries={args.countries}")
-    stats = collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
+    run_id = store.start_run(f"source={args.source} groups={args.groups} countries={args.countries}")
+    if args.source == "publisher_rss":
+        feeds = plan.feeds[: args.max_queries] if args.max_queries else plan.feeds
+        if not feeds:
+            print("No enabled feeds in the 'Publisher Feeds' tab for this selection. "
+                  "Verify feeds and set 'Enabled by Default?' to Yes.")
+            store.finish_run(run_id)
+            return 0
+        print(f"Collecting {len(feeds)} publisher feeds")
+        stats = collect_publisher_feeds(feeds, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
+    else:
+        if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
+            print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
+            return 3
+        queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
+        queries = queries[: args.max_queries] if args.max_queries else queries
+        print(f"Collecting {len(queries)} google_news_rss queries")
+        stats = collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
     store.finish_run(run_id)
     print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "
           f"articles={stats.articles_found} new={stats.articles_new} "
           f"outside_lookback={stats.outside_lookback} robots_blocked={stats.robots_blocked} "
           f"errors={stats.errors}")
-    for m in stats.error_messages[:10]:
-        print(f"  error: {m}")
+    for msg in stats.error_messages[:10]:
+        print(f"  error: {msg}")
     return 0
 
 
@@ -109,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {src:<18} {pri:<7} {n}")
     for src in plan.skipped_disabled_sources:
         print(f"  (source {src} is switched off in Runtime Config / workbook: nothing planned)")
+    print(f"Publisher feeds enabled: {len(plan.feeds)}")
     print(f"\nParallel.ai: enabled={plan.parallel_enabled}, daily cap={plan.parallel_daily_cap}, "
           f"estimated calls this run={plan.parallel_calls_estimate}")
     limit = len(plan.queries) if args.show == 0 else args.show

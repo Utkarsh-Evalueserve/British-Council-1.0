@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 2 (Google News RSS collector + SQLite storage, POC subset).**
+**Status: Phase 2 (free-source collection + SQLite storage, POC subset).**
 
 ## Setup
 1. Install Python 3.11+.
@@ -24,7 +24,10 @@ Replace `contact-email` in the `USER_AGENT` row of the Runtime Config tab with a
 ## Phase 2: collect (POC)
 ```bash
 python main.py --poc --dry-run          # see the planned POC queries
-python main.py --poc --collect          # live run; results go to data/news_monitor.sqlite
+python main.py --poc --collect          # publisher RSS feeds -> data/news_monitor.sqlite
 ```
+Publisher feeds are listed in the **Publisher Feeds** tab (added in Phase 2). All feeds ship disabled
+and unverified: test each URL, then set `Enabled by Default?` to Yes. Google News RSS is not used by
+default because its robots.txt disallows it (`--source google_news_rss` exists but will be blocked).
 The POC subset lives in `config/poc_subset.json`. A live run is refused until the USER_AGENT contact is set,
 and every fetch honours robots.txt. Each attempt (ok / blocked / error) is written to the `fetch_log` table.

@@ -29,8 +29,9 @@ class FetchLog(Base):
     __tablename__ = "fetch_log"
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
-    config_id: Mapped[str] = mapped_column(String(20), index=True)
-    company_id: Mapped[str] = mapped_column(String(20))
+    config_id: Mapped[str | None] = mapped_column(String(20), index=True)
+    feed_id: Mapped[str | None] = mapped_column(String(20), index=True)
+    company_id: Mapped[str | None] = mapped_column(String(20))
     geography_id: Mapped[str] = mapped_column(String(20))
     url: Mapped[str] = mapped_column(Text)
     outcome: Mapped[str] = mapped_column(String(30))  # ok | robots_disallowed | http_error | error
@@ -42,13 +43,15 @@ class FetchLog(Base):
 
 
 class RawArticle(Base):
-    """Raw collected metadata (no article body). Tagged with the producing config ID."""
+    """Raw collected metadata (no article body). Tagged with the producing config or feed ID."""
     __tablename__ = "raw_articles"
-    __table_args__ = (UniqueConstraint("config_id", "guid", name="uq_config_guid"),)
+    __table_args__ = (UniqueConstraint("source_key", "guid", name="uq_source_guid"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
-    config_id: Mapped[str] = mapped_column(String(20), index=True)
-    company_id: Mapped[str] = mapped_column(String(20), index=True)
+    source_key: Mapped[str] = mapped_column(String(20), index=True)  # config_id or feed_id
+    config_id: Mapped[str | None] = mapped_column(String(20), index=True)  # search config (query sources)
+    feed_id: Mapped[str | None] = mapped_column(String(20), index=True)  # Publisher Feeds row
+    company_id: Mapped[str | None] = mapped_column(String(20), index=True)  # NULL until tagged (Phase 3)
     geography_id: Mapped[str] = mapped_column(String(20))
     source_type: Mapped[str] = mapped_column(String(30))
     collection_method: Mapped[str] = mapped_column(String(10), default="free")
@@ -94,7 +97,7 @@ class Store:
         with self.session() as s:
             for it in items:
                 exists = s.scalar(select(RawArticle.id).where(
-                    RawArticle.config_id == it.config_id, RawArticle.guid == it.guid))
+                    RawArticle.source_key == it.source_key, RawArticle.guid == it.guid))
                 if exists is None:
                     s.add(it)
                     new += 1

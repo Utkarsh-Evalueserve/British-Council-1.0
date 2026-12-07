@@ -58,7 +58,7 @@ def parse_feed(xml_bytes: bytes, q: PlannedQuery, run_id: int, max_results: int,
             continue
         guid = (item.findtext("guid") or link).strip()
         out.append(RawArticle(
-            run_id=run_id, config_id=q.config_id, company_id=q.company_id,
+            run_id=run_id, source_key=q.config_id, config_id=q.config_id, company_id=q.company_id,
             geography_id=q.geography_id, source_type=q.source_type, collection_method="free",
             guid=guid, title=split_title_source(strip_html(raw_title), source_name),
             url=link, canonical_url=canonicalize_url(link), source_name=source_name,

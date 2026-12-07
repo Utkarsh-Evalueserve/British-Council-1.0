@@ -1,7 +1,7 @@
 """Build the run plan from enabled Search Configuration rows. No network access."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pandas as pd
 
@@ -29,6 +29,21 @@ class PlannedQuery:
     language: str | None
 
 
+@dataclass(frozen=True)
+class PlannedFeed:
+    """One enabled row of the Publisher Feeds tab."""
+
+    feed_id: str
+    publisher: str
+    url: str
+    geography_id: str
+    language: str | None
+    priority: str
+    cadence_hours: int
+    lookback_days: int
+    max_results: int
+
+
 @dataclass
 class Plan:
     """Ordered run list plus the paid-call estimate."""
@@ -38,6 +53,7 @@ class Plan:
     parallel_daily_cap: int
     parallel_calls_estimate: int
     skipped_disabled_sources: dict[str, int]
+    feeds: list[PlannedFeed] = field(default_factory=list)
 
 
 def _csv(value: str | None) -> set[str]:
@@ -77,6 +93,7 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
         names = cm[cm["Company / Organization"].isin(g)]["Company ID"]
         sc = sc[sc["Company ID"].isin(g | set(names))]
     c = _csv(countries)
+    ids: set[str] = set()
     if c:
         ids = set(cl.index[cl.index.isin(c) | cl["ISO / Market Code"].isin(c)
                            | cl["Normalized Geography"].isin(c)])
@@ -102,6 +119,20 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
         )
         for _, r in sc.iterrows()
     ]
+    feeds: list[PlannedFeed] = []
+    if "Publisher Feeds" in wb.sheets:
+        pf = wb["Publisher Feeds"]
+        pf = pf[pf["Enabled by Default?"] == "Yes"]
+        if c:
+            pf = pf[pf["Geography ID"].isin(ids)]
+        pf = pf.assign(_p=pf["Priority"].map(PRIORITY_ORDER),
+                       _cad=pd.to_numeric(pf["Cadence Hours"])).sort_values(["_p", "_cad", "Feed ID"])
+        feeds = [
+            PlannedFeed(r["Feed ID"], r["Publisher"], r["Feed URL"], r["Geography ID"],
+                        nz(r["Language BCP-47"]), r["Priority"], int(r["_cad"]),
+                        int(r["Lookback Days"]), int(r["Max Results"]))
+            for _, r in pf.iterrows()
+        ]
     cap = int(rt["MAX_PARALLEL_REQUESTS_PER_DAY"])
     est = min(cap, parallel_rows) if rt["PARALLEL_AI_ENABLED"] else 0
-    return Plan(queries, bool(rt["PARALLEL_AI_ENABLED"]), cap, est, skipped)
+    return Plan(queries, bool(rt["PARALLEL_AI_ENABLED"]), cap, est, skipped, feeds)
