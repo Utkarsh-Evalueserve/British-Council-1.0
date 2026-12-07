@@ -23,6 +23,7 @@ from src.storage.db import FetchLog, RawArticle, SiteStrategy, Store, utcnow
 from .google_news_rss import CollectStats
 from .http import PoliteFetcher, RobotsDisallowed
 from .publisher_rss import parse_publisher_feed
+from .xmlutil import parse_xml
 
 log = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ def _fetch(fetcher: PoliteFetcher, url: str):
 
 def _feed_ok(body: bytes) -> bool:
     try:
-        return ET.fromstring(body).tag.split("}")[-1].lower() in {"rss", "feed", "rdf"}
+        return parse_xml(body).tag.split("}")[-1].lower() in {"rss", "feed", "rdf"}
     except ET.ParseError:
         return False
 
@@ -240,7 +241,7 @@ def _news_pages(p: PageParser, base: str, seed: str) -> list[str]:
 def _sitemap_entries(body: bytes) -> tuple[list[str], list[tuple[str, str | None]]]:
     """Returns (child sitemap URLs, [(page url, lastmod)])."""
     try:
-        root = ET.fromstring(body)
+        root = parse_xml(body)
     except ET.ParseError:
         return [], []
     ns = lambda e: e.tag.split("}")[-1]  # noqa: E731
@@ -396,13 +397,7 @@ def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: S
             kr, kp = _fetch(fetcher, kid)
             if kp is None and kr is not None:
                 entries += _sitemap_entries(kr.body)[1]
-        cands = []
-        for u, m in _newsy(entries):
-            d = _iso(m)
-            floor = window.start if window is not None else cutoff
-            if d is None or d >= floor:   # lastmod may be later than the publish date, so only a lower bound
-                cands.append((u, "", d))
-        cands.sort(key=lambda c: c[2] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        cands = order_sitemap_candidates(_newsy(entries), window, cutoff)
         items, dropped = _enrich(fetcher, q, run_id, cands[:max_results], cutoff, st.language, known, window,
                                  MAX_PAGE_META_DATED if window is not None else MAX_PAGE_META)
         return items, dropped
@@ -415,6 +410,31 @@ def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: S
         return _enrich(fetcher, q, run_id, cands, cutoff, st.language, known, window,
                        MAX_PAGE_META_DATED if window is not None else MAX_PAGE_META)
     return [], 0
+
+
+def order_sitemap_candidates(entries: list[tuple[str, str | None]], window, cutoff: datetime
+                             ) -> list[tuple[str, str, datetime | None]]:
+    """Which sitemap pages to read first.
+
+    A page's lastmod is on or after its publish date. With exact dates, pages whose lastmod falls ON a selected
+    date come first, then pages modified shortly after (closest first), then pages without lastmod; pages last
+    modified before the first selected date cannot have been published on it and are skipped.
+    Without exact dates: newest first, inside the lookback window.
+    """
+    dated: list[tuple[str, datetime | None]] = [(u, _iso(m)) for u, m in entries]
+    if window is None:
+        keep = [(u, d) for u, d in dated if d is None or d >= cutoff]
+        keep.sort(key=lambda c: c[1] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return [(u, "", d) for u, d in keep]
+    far = datetime.max.replace(tzinfo=timezone.utc)
+    def rank(c):
+        u, d = c
+        if d is None:
+            return (2, far)
+        return (0, d) if window.contains(d) else (1, d)
+    keep = [(u, d) for u, d in dated if d is None or d >= window.start]
+    keep.sort(key=rank)
+    return [(u, "", d) for u, d in keep]
 
 
 def _stale(row: SiteStrategy, now: datetime) -> bool:

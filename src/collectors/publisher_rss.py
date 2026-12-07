@@ -12,6 +12,7 @@ from src.processing.normalise import canonicalize_url, domain_of, parse_pub_date
 from src.storage.db import FetchLog, RawArticle, Store
 from .google_news_rss import CollectStats
 from .http import PoliteFetcher, RobotsDisallowed
+from .xmlutil import parse_xml
 
 log = logging.getLogger(__name__)
 ATOM = "{http://www.w3.org/2005/Atom}"
@@ -45,7 +46,7 @@ def parse_publisher_feed(xml_bytes: bytes, feed: PlannedFeed, run_id: int, max_r
     """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=feed.lookback_days)
-    root = ET.fromstring(xml_bytes)
+    root = parse_xml(xml_bytes)
     if root.tag.split("}")[-1].lower() not in {"rss", "feed", "rdf"}:
         raise ET.ParseError(f"root element <{root.tag}> is not RSS/Atom")
     nodes = [(n, False) for n in root.iter("item")] + [(n, True) for n in root.iter(f"{ATOM}entry")]

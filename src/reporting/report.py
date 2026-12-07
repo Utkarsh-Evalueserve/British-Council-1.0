@@ -114,13 +114,23 @@ def build_report(store: Store, wb: Workbook, window: DateSelection, since: datet
         add("Errors", "  of which real failures", sum(1 for e in err_rows if e["Outcome"] in BAD_OUTCOMES))
     # ---- export view
     df = build_rows(store, wb, False, window)
+    everything = build_rows(store, wb, True, window)
+    hidden = int(everything["Company ID"].isna().sum()) if len(everything) else 0
     add("Export", "Rows in export (article x company)", len(df))
+    add("Export", "Articles on these dates with NO company match (hidden; export with --include-untagged)", hidden)
     add("Export", "Rows flagged for review", int((df["Review Flag"] == "Yes").sum()) if len(df) else 0)
     per = counts_by_date(df, window)
     for d, c in per.items():
         add("Export", f"  rows published {d}", c)
         if c == 0:
             rep.warnings.append(f"No articles for {d}. Feeds only reach back days to weeks, so collect close to the date.")
+    if len(df) == 0 and hidden:
+        rep.warnings.append(f"{hidden} articles were published on these dates but none matched your monitored companies. "
+                            "Run --export --include-untagged to see them (general education feeds rarely name specific companies).")
+    oldest = min(window.dates)
+    if (utcnow().date() - oldest).days > 3:
+        rep.warnings.append(f"{oldest.isoformat()} is more than 3 days ago; feeds and newsrooms may no longer list its articles. "
+                            "Collect close to the date for fuller results.")
     if by and all(d["ok"] == 0 for d in by.values()):
         rep.warnings.append("No free source succeeded in this period. Check the network and the errors sheet.")
     if sum(d["blocked"] for d in by.values()):

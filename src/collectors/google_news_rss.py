@@ -13,6 +13,7 @@ from src.processing.normalise import (canonicalize_url, domain_of, parse_pub_dat
                                       split_title_source, strip_html)
 from src.storage.db import FetchLog, RawArticle, Store
 from .http import PoliteFetcher, RobotsDisallowed
+from .xmlutil import parse_xml
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ def parse_feed(xml_bytes: bytes, q: PlannedQuery, run_id: int, max_results: int,
     """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=q.lookback_days)
-    root = ET.fromstring(xml_bytes)
+    root = parse_xml(xml_bytes)
     out: list[RawArticle] = []
     dropped = 0
     for item in root.iter("item"):
