@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 4 (official-site collector) + exact-date runs, on top of Phases 1-3.**
+**Status: Phase 5 (Parallel.ai paid fallback with cap, log and kill switch) on top of Phases 1-4.**
 
 ## Setup
 1. Install Python 3.11+.
@@ -87,3 +87,25 @@ The tool has no built-in schedule: when scheduling is added (Phase 6) you will s
 ## Parallel.ai key (used from Phase 5)
 Copy `.env.example` to `.env` and put `PARALLEL_API_KEY=...` in it. Parallel.ai stays off unless
 `PARALLEL_AI_ENABLED` = true in Runtime Config and the specific `parallel_ai_fallback` rows you want are set to Yes.
+
+## Phase 5: Parallel.ai fallback (paid, off by default)
+A paid call happens only when ALL of these are true:
+1. `PARALLEL_AI_ENABLED` = true (Runtime Config) **and** the company's `parallel_ai_fallback` row is set to Yes
+   (Search Configuration), **and** `PARALLEL_API_KEY` is in `.env`.
+2. A trigger fired for that company. Defaults: `failed` (its official site failed / was blocked / had nothing usable),
+   `ambiguous` (a needs_review match on your dates), `metadata_gap` (a tagged article with no date).
+   Opt-in: `--triggers failed,ambiguous,metadata_gap,zero` (`zero` = no tagged article on your dates).
+3. Today's call count (UTC, saved in the database, failures included) is below `MAX_PARALLEL_REQUESTS_PER_DAY`.
+
+```bash
+python main.py --poc --fallback --date 2026-12-05      # after --collect and --process for that date
+python main.py --poc --run-all --date 2026-12-05       # collect -> process -> fallback -> process -> export
+```
+- Mode comes from `PARALLEL_CREDIT_MODE` (turbo | fast | basic | advanced). One call per company per market.
+- **Kill switches** (any one blocks all paid calls, checked before every call): `--no-paid`; environment variable
+  `PARALLEL_KILL_SWITCH=true`; or an empty file named `config/PARALLEL_DISABLED`. The run also stops itself on a
+  rejected key (401/403), rate limiting (429) or 3 errors in a row.
+- **Log:** every call is written to the database (`paid_calls`) and `logs/paid_calls.csv`: time, query, reason, group,
+  mode, result count. The key is never logged.
+- Results are stored as `collection_method = paid`, exact-date filtered, and tagged by the normal tagger
+  (the search is not trusted to name the right company). Only a 300-character excerpt is kept.

@@ -54,6 +54,7 @@ class Plan:
     parallel_calls_estimate: int
     skipped_disabled_sources: dict[str, int]
     feeds: list[PlannedFeed] = field(default_factory=list)
+    fallback: list[PlannedQuery] = field(default_factory=list)   # enabled parallel_ai_fallback rows
 
 
 def _csv(value: str | None) -> set[str]:
@@ -85,19 +86,21 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
     skipped = {s: int((sc["Source Type"] == s).sum()) for s, on in source_on.items() if not on}
     sc = sc[sc["Source Type"].map(source_on)]
     # Parallel rows are fallback-only: never part of the free-first run list.
-    parallel_rows = int((sc["Source Type"] == "parallel_ai_fallback").sum())
+    par = sc[sc["Source Type"] == "parallel_ai_fallback"]
     sc = sc[sc["Source Type"] != "parallel_ai_fallback"]
 
     g = _csv(groups)
-    if g:
-        names = cm[cm["Company / Organization"].isin(g)]["Company ID"]
-        sc = sc[sc["Company ID"].isin(g | set(names))]
     c = _csv(countries)
     ids: set[str] = set()
     if c:
         ids = set(cl.index[cl.index.isin(c) | cl["ISO / Market Code"].isin(c)
                            | cl["Normalized Geography"].isin(c)])
-        sc = sc[sc["Geography ID"].isin(ids)]
+    if g:
+        names = cm[cm["Company / Organization"].isin(g)]["Company ID"]
+        keep = g | set(names)
+        sc, par = sc[sc["Company ID"].isin(keep)], par[par["Company ID"].isin(keep)]
+    if c:
+        sc, par = sc[sc["Geography ID"].isin(ids)], par[par["Geography ID"].isin(ids)]
 
     sc = sc.assign(
         _p=sc["Priority"].map(PRIORITY_ORDER),
@@ -107,7 +110,8 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
     def nz(v: object) -> str | None:
         return None if pd.isna(v) else str(v)
 
-    queries = [
+    def to_queries(df: pd.DataFrame) -> list[PlannedQuery]:
+        return [
         PlannedQuery(
             config_id=r["Config ID"], company_id=r["Company ID"],
             monitoring_group=r["Monitoring Group"], geography_id=r["Geography ID"],
@@ -117,8 +121,13 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
             max_results=int(r["Max Results"]), query=nz(r["Search Query"]),
             url=nz(r["Source URL / Endpoint"]), language=nz(r["Query Language Code"]),
         )
-        for _, r in sc.iterrows()
-    ]
+        for _, r in df.iterrows()
+        ]
+
+    queries = to_queries(sc)
+    par = par.assign(_p=par["Priority"].map(PRIORITY_ORDER),
+                     _cad=pd.to_numeric(par["Cadence Hours"])).sort_values(["_p", "_cad", "Config ID"])
+    fallback = to_queries(par)
     feeds: list[PlannedFeed] = []
     if "Publisher Feeds" in wb.sheets:
         pf = wb["Publisher Feeds"]
@@ -134,5 +143,6 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
             for _, r in pf.iterrows()
         ]
     cap = int(rt["MAX_PARALLEL_REQUESTS_PER_DAY"])
-    est = min(cap, parallel_rows) if rt["PARALLEL_AI_ENABLED"] else 0
-    return Plan(queries, bool(rt["PARALLEL_AI_ENABLED"]), cap, est, skipped, feeds)
+    est = min(cap, len(fallback)) if rt["PARALLEL_AI_ENABLED"] else 0   # upper bound: every eligible row fires
+    return Plan(queries, bool(rt["PARALLEL_AI_ENABLED"]), cap, est, skipped, feeds,
+                fallback if rt["PARALLEL_AI_ENABLED"] else [])

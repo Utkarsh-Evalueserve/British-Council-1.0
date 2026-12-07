@@ -125,6 +125,28 @@ class SiteStrategy(Base):
     fail_count: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class PaidCall(Base):
+    """Every Parallel.ai call (or reserved attempt). Counts toward the daily cap, successes and failures alike."""
+    __tablename__ = "paid_calls"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    called_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    day_utc: Mapped[str] = mapped_column(String(10), index=True)
+    run_id: Mapped[int | None] = mapped_column(Integer)
+    config_id: Mapped[str] = mapped_column(String(20))
+    company_id: Mapped[str] = mapped_column(String(20))
+    monitoring_group: Mapped[str] = mapped_column(String(300))
+    query: Mapped[str] = mapped_column(Text)               # search_queries + objective as sent
+    reason: Mapped[str] = mapped_column(Text)              # which fallback trigger(s) fired
+    mode: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(15), default="pending")  # pending | ok | error
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    result_count: Mapped[int] = mapped_column(Integer, default=0)
+    new_articles: Mapped[int] = mapped_column(Integer, default=0)
+    search_id: Mapped[str | None] = mapped_column(String(100))
+    usage: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
 class Store:
     """Thin repository around a SQLAlchemy engine."""
 
@@ -189,3 +211,27 @@ class Store:
         with self.session() as s:
             return s.scalar(select(func.max(FetchLog.fetched_at)).where(
                 FetchLog.outcome == "ok", (FetchLog.config_id == key) | (FetchLog.feed_id == key)))
+
+    def paid_calls_today(self, day: str | None = None) -> int:
+        """Calls reserved or made today (UTC), including failures: the number the daily cap compares to."""
+        day = day or utcnow().strftime("%Y-%m-%d")
+        with self.session() as s:
+            return s.scalar(select(func.count(PaidCall.id)).where(PaidCall.day_utc == day)) or 0
+
+    def reserve_paid_call(self, **fields) -> int:
+        """Write the call row BEFORE calling the API so a crash can never under-count the cap."""
+        with self.session() as s:
+            row = PaidCall(day_utc=utcnow().strftime("%Y-%m-%d"), **fields)
+            s.add(row)
+            s.commit()
+            return row.id
+
+    def finish_paid_call(self, call_id: int, **fields) -> PaidCall:
+        with self.session() as s:
+            row = s.get(PaidCall, call_id)
+            for k, v in fields.items():
+                setattr(row, k, v)
+            s.commit()
+            s.refresh(row)
+            s.expunge(row)
+            return row

@@ -24,6 +24,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="test every feed in the Publisher Feeds tab (live network, nothing stored)")
     p.add_argument("--date", help="exact publication date(s), UTC, for --collect/--export: "
                    "2026-12-05  |  2026-12-03,2026-12-05  |  2026-12-01..2026-12-05. If omitted you are asked.")
+    p.add_argument("--fallback", action="store_true",
+                   help="PAID Parallel.ai fallback for triggered companies (needs PARALLEL_AI_ENABLED, key, cap)")
+    p.add_argument("--triggers", default="failed,ambiguous,metadata_gap",
+                   help="fallback triggers to use: failed, ambiguous, metadata_gap, zero (zero is opt-in)")
+    p.add_argument("--no-paid", action="store_true", help="kill switch for this run: never call Parallel.ai")
+    p.add_argument("--run-all", action="store_true",
+                   help="for the dates you give: collect free sources -> process -> paid fallback (if allowed) -> process -> export")
     p.add_argument("--export", action="store_true",
                    help="write processed, de-duplicated, company-tagged articles to output/*.xlsx and .csv")
     p.add_argument("--include-untagged", action="store_true", help="with --export: also list articles with no company tag")
@@ -162,6 +169,83 @@ def run_check_feeds(wb) -> int:
     return 0
 
 
+def run_export_cmd(wb, args) -> int:
+    from src.reporting.export import build_rows, counts_by_date, export
+    from src.storage.db import Store
+
+    sel = resolve_dates(args)
+    if sel is None:
+        return 2
+    store = Store(args.db)
+    csv_p, xlsx_p, n = export(store, wb, include_untagged=args.include_untagged, window=sel)
+    print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}\nRows per date:")
+    for d, c in counts_by_date(build_rows(store, wb, args.include_untagged, sel), sel).items():
+        print(f"  {d}: {c}" + ("   <- nothing stored; run --collect for this date, "
+                               "feeds may not reach back that far" if c == 0 else ""))
+    return 0
+
+
+def run_fallback_cmd(wb, args) -> int:
+    """Paid Parallel.ai fallback: only if enabled + triggered + under the daily cap."""
+    import os
+
+    from src.collectors.parallel_fallback import (ALL_TRIGGERS, ParallelClient, fallback_blocked_reason,
+                                                  run_fallback)
+    from src.storage.db import Store
+
+    rt = wb.runtime
+    sel = resolve_dates(args)
+    if sel is None:
+        return 2
+    triggers = tuple(t.strip() for t in args.triggers.split(",") if t.strip())
+    bad = [t for t in triggers if t not in ALL_TRIGGERS]
+    if bad:
+        print(f"Unknown trigger(s) {bad}; choose from {list(ALL_TRIGGERS)}", file=sys.stderr)
+        return 2
+    if (why := fallback_blocked_reason(wb, no_paid=args.no_paid)):
+        print(f"Parallel.ai NOT used: {why}")
+        return 0
+    if rt["RUN_MODE"] == "production" and rt.user_agent_is_placeholder:
+        print("Refusing: set a real contact in USER_AGENT (Runtime Config tab) first.", file=sys.stderr)
+        return 3
+    plan = build_plan(wb, args.groups, args.countries)
+    store = Store(args.db)
+    run_id = store.start_run(f"fallback dates={sel.label()} triggers={','.join(triggers)}")
+    client = ParallelClient(os.environ["PARALLEL_API_KEY"], rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"])
+    st = run_fallback(wb, store, plan.fallback, sel, run_id, client, triggers, args.no_paid)
+    store.finish_run(run_id)
+    print(f"Parallel.ai: eligible rows={st.eligible_rows} triggered={st.triggered_rows} "
+          f"calls made={st.calls_made} failed={st.calls_failed} results={st.results_found} "
+          f"new articles={st.articles_new}")
+    print(f"  daily cap: {st.used_today_before + st.calls_made}/{st.cap} used today (UTC); skipped for cap: {st.skipped_cap}")
+    if st.stopped_reason:
+        print(f"  stopped: {st.stopped_reason}")
+    for msg in st.messages[:10]:
+        print(f"  error: {msg}")
+    if st.eligible_rows == 0:
+        print("  No enabled parallel_ai_fallback rows for this selection (set rows to Yes in Search Configuration).")
+    print("  Every call is logged in the database (paid_calls) and logs/paid_calls.csv.")
+    return 0
+
+
+def run_all_cmd(wb, args) -> int:
+    """Chain the whole run for dates the user entered; paid fallback only when allowed."""
+    sel = resolve_dates(args)
+    if sel is None:
+        return 2
+    args.date = ",".join(d.isoformat() for d in sel.dates)   # reuse without prompting again
+    args.source = "all"
+    for step, fn in (("COLLECT (free sources)", run_collect), ("PROCESS", run_process_cmd),
+                     ("PAID FALLBACK", run_fallback_cmd), ("PROCESS", run_process_cmd),
+                     ("EXPORT", run_export_cmd)):
+        print(f"\n=== {step} ===")
+        code = fn(wb, args)
+        if code not in (0, None):
+            print(f"Stopped at step '{step}' (exit code {code}).", file=sys.stderr)
+            return code
+    return 0
+
+
 def run_process_cmd(wb, args) -> int:
     """Phase 3: tag + geo-tag + dedup stored articles."""
     from src.processing.entity_tagger import EntityTagger
@@ -250,19 +334,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_check_feeds(wb)
     if args.check_sites:
         return run_check_sites(wb, args)
+    if args.run_all:
+        return run_all_cmd(wb, args)
+    if args.fallback:
+        return run_fallback_cmd(wb, args)
     if args.export:
-        from src.reporting.export import build_rows, counts_by_date, export
-        from src.storage.db import Store
-        sel = resolve_dates(args)
-        if sel is None:
-            return 2
-        store = Store(args.db)
-        csv_p, xlsx_p, n = export(store, wb, include_untagged=args.include_untagged, window=sel)
-        print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}\nRows per date:")
-        for d, c in counts_by_date(build_rows(store, wb, args.include_untagged, sel), sel).items():
-            print(f"  {d}: {c}" + ("   <- nothing stored; run --collect for this date, "
-                                   "feeds may not reach back that far" if c == 0 else ""))
-        return 0
+        return run_export_cmd(wb, args)
     if args.process:
         return run_process_cmd(wb, args)
     if args.collect and not args.dry_run:
@@ -286,7 +363,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  (source {src} is switched off in Runtime Config / workbook: nothing planned)")
     print(f"Publisher feeds enabled: {len(plan.feeds)}")
     print(f"\nParallel.ai: enabled={plan.parallel_enabled}, daily cap={plan.parallel_daily_cap}, "
-          f"estimated calls this run={plan.parallel_calls_estimate}")
+          f"eligible fallback rows={len(plan.fallback)}, "
+          f"estimated calls this run (upper bound, only if triggers fire)={plan.parallel_calls_estimate}")
+    from src.collectors.parallel_fallback import fallback_blocked_reason
+    why = fallback_blocked_reason(wb, no_paid=args.no_paid)
+    print("  Paid calls would be: " + (f"BLOCKED ({why})" if why else "ALLOWED when a trigger fires (still capped)"))
     limit = len(plan.queries) if args.show == 0 else args.show
     print(f"\nFirst {min(limit, len(plan.queries))} of {len(plan.queries)} (priority, cadence order):")
     for q in plan.queries[:limit]:
