@@ -72,3 +72,20 @@ def test_runtime_range_violation():
     errs: list[str] = []
     parse_runtime_config(df, errs)
     assert errs and "LOOKBACK_DAYS" in errs[0]
+
+
+def test_enabling_parallel_rows_is_allowed_with_a_note(workbook_path, tmp_path):
+    """Regression: enabling fallback rows (a documented user action) must not fail validation."""
+    import pandas as pd
+    out = tmp_path / "par_on.xlsx"
+    sheets = pd.read_excel(workbook_path, sheet_name=None, dtype=str, header=None)
+    sc = sheets["Search Configuration"]
+    hdr = list(sc.iloc[0])
+    rows = sc.index[sc[hdr.index("Source Type")] == "parallel_ai_fallback"]
+    sc.loc[rows, hdr.index("Enabled by Default?")] = "Yes"
+    with pd.ExcelWriter(out) as w:
+        for n, df in sheets.items():
+            df.to_excel(w, sheet_name=n, index=False, header=False)
+    wb2 = load_workbook(out)
+    assert wb2.qa_counts["Parallel.ai enabled rows"] == (182, 0)
+    assert any("182 Parallel.ai fallback rows are enabled" in w for w in wb2.warnings)

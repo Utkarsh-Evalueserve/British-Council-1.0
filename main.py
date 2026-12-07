@@ -372,7 +372,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Workbook OK: {args.workbook}")
     for metric, (actual, exp) in wb.qa_counts.items():
-        print(f"  [PASS] {metric}: {actual} (expected {exp})")
+        tag = "PASS" if actual == exp else "note"
+        print(f"  [{tag}] {metric}: {actual} (workbook default {exp})" if tag == "note"
+              else f"  [PASS] {metric}: {actual} (expected {exp})")
     for w in wb.warnings:
         print(f"  [note] {w}")
     if wb.runtime.user_agent_is_placeholder:

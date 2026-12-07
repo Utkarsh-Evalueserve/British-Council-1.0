@@ -289,6 +289,12 @@ def load_workbook(path: str | Path) -> Workbook:
     for metric, (actual, exp) in qa.items():
         if exp is None:
             warnings.append(f"QA: no expected value found for '{metric}' (actual {actual})")
+        elif metric == "Parallel.ai enabled rows":
+            # The shipped workbook has 0, but enabling fallback rows is a deliberate user choice (Phase 5).
+            # Paid calls still need PARALLEL_AI_ENABLED, a fired trigger and the daily cap.
+            if actual != exp:
+                warnings.append(f"{actual} Parallel.ai fallback rows are enabled (workbook default is {exp}). "
+                                "Paid calls still need PARALLEL_AI_ENABLED=true, a fired trigger and the daily cap.")
         elif actual != exp:
             errors.append(f"QA check failed: {metric} = {actual}, expected {exp}")
     if len(mx) != 182 * 80 and "Monitoring groups" in expected:
