@@ -20,6 +20,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--validate-only", action="store_true", help="load and validate, then exit")
     p.add_argument("--dry-run", action="store_true",
                    help="print planned queries and estimated Parallel.ai calls; no network calls")
+    p.add_argument("--check-feeds", action="store_true",
+                   help="test every feed in the Publisher Feeds tab (live network, nothing stored)")
     p.add_argument("--process", action="store_true",
                    help="tag, geo-tag and deduplicate articles already stored in --db")
     p.add_argument("--samples", action="store_true",
@@ -79,6 +81,31 @@ def run_collect(wb, args) -> int:
           f"errors={stats.errors}")
     for msg in stats.error_messages[:10]:
         print(f"  error: {msg}")
+    return 0
+
+
+def run_check_feeds(wb) -> int:
+    """Probe all feeds (enabled or not) and print a verdict per feed."""
+    from dataclasses import replace as _r
+    from src.collectors.http import PoliteFetcher
+    from src.collectors.publisher_rss import check_feed
+    from src.planning.planner import PlannedFeed
+
+    rt = wb.runtime
+    if rt["RUN_MODE"] == "production" and rt.user_agent_is_placeholder:
+        print("Refusing: set a real contact in USER_AGENT (Runtime Config tab) first.", file=sys.stderr)
+        return 3
+    pf = wb["Publisher Feeds"]
+    fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
+                            rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
+    print(f"Checking {len(pf)} feeds (one request each, polite delays)...\n")
+    for _, r in pf.iterrows():
+        feed = PlannedFeed(r["Feed ID"], r["Publisher"], r["Feed URL"], r["Geography ID"],
+                           r["Language BCP-47"], r["Priority"], 24, 30, 100)
+        c = check_feed(fetcher, feed)
+        print(f"{c['verdict']:<8} {c['feed_id']}  {c['publisher']:<28} items={c['items']:<4} "
+              f"newest={c['newest'] or '-':<11} {c['detail']}")
+    print("\nOK = safe to enable. Set 'Enabled by Default?' to Yes only for OK feeds.")
     return 0
 
 
@@ -144,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.samples:
         return run_samples_cmd(wb)
+    if args.check_feeds:
+        return run_check_feeds(wb)
     if args.process:
         return run_process_cmd(wb, args)
     if args.collect and not args.dry_run:

@@ -45,3 +45,9 @@ python main.py --process      # process articles already collected in the databa
 - **Dedup** runs D-001..D-004 and D-006. D-005 (needs article body text) and D-007 (needs machine translation)
   are intentionally not active.
 - Add your own sample rows to the CSV (with the expected result) and re-run `python -m pytest`.
+
+## Before a live run (checklist)
+1. Runtime Config tab -> `USER_AGENT`: replace `contact-email` with a real address. Save and close Excel.
+2. `python main.py --check-feeds` and read the verdict per feed (OK / FAIL / BLOCKED / EMPTY / STALE).
+3. Publisher Feeds tab: set `Enabled by Default?` to Yes for OK feeds only; fix or delete URLs that FAIL; never enable BLOCKED feeds.
+4. `python main.py --poc --collect`, then `python main.py --process`.

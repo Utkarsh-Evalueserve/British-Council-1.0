@@ -67,3 +67,14 @@ def test_planner_and_loader_feed_rules(wb, workbook_path, tmp_path):
         raise AssertionError("expected validation failure")
     except WorkbookValidationError as e:
         assert any("GEO-999" in m for m in e.errors)
+
+
+def test_check_feed_verdicts():
+    from src.collectors.publisher_rss import check_feed
+    from tests.test_collector import FakeResp, FakeSession, fetcher, ALLOW
+    ok = check_feed(fetcher(FakeSession(ALLOW, [FakeResp(200, RSS)])), F, now=NOW)
+    assert ok["verdict"] == "OK" and ok["items"] == 2
+    assert check_feed(fetcher(FakeSession(ALLOW, [FakeResp(404)])), F)["verdict"] == "FAIL"
+    assert check_feed(fetcher(FakeSession(ALLOW, [FakeResp(200, b"<html>no</html>")])), F)["verdict"] == "FAIL"
+    blocked = FakeSession(FakeResp(200, text="User-agent: *\nDisallow: /"), [])
+    assert check_feed(fetcher(blocked), F)["verdict"] == "BLOCKED"

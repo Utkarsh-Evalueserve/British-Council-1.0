@@ -44,6 +44,8 @@ def parse_publisher_feed(xml_bytes: bytes, feed: PlannedFeed, run_id: int, max_r
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=feed.lookback_days)
     root = ET.fromstring(xml_bytes)
+    if root.tag.split("}")[-1].lower() not in {"rss", "feed", "rdf"}:
+        raise ET.ParseError(f"root element <{root.tag}> is not RSS/Atom")
     nodes = [(n, False) for n in root.iter("item")] + [(n, True) for n in root.iter(f"{ATOM}entry")]
     out: list[RawArticle] = []
     dropped = 0
@@ -120,3 +122,31 @@ def collect_publisher_feeds(feeds: list[PlannedFeed], fetcher: PoliteFetcher, st
             log.error("%s failed: %s", f.feed_id, exc)
         store.add_fetch_log(row)
     return stats
+
+
+def check_feed(fetcher: PoliteFetcher, feed: PlannedFeed, now: datetime | None = None) -> dict:
+    """Probe one feed without storing anything: robots, HTTP status, parse, item count, newest date."""
+    res = {"feed_id": feed.feed_id, "publisher": feed.publisher, "verdict": "OK", "detail": "",
+           "items": 0, "newest": None}
+    try:
+        r = fetcher.get(feed.url)
+    except RobotsDisallowed:
+        return {**res, "verdict": "BLOCKED", "detail": "robots.txt disallows this URL - do not enable"}
+    except requests.RequestException as exc:
+        return {**res, "verdict": "FAIL", "detail": f"{type(exc).__name__}: {exc}"[:120]}
+    if r.status != 200:
+        return {**res, "verdict": "FAIL", "detail": f"HTTP {r.status} - URL wrong or moved"}
+    try:
+        items, _ = parse_publisher_feed(r.body, feed, 0, 10_000, now=now)
+    except ET.ParseError:
+        return {**res, "verdict": "FAIL", "detail": "not a valid RSS/Atom feed (maybe an HTML page)"}
+    dated = [i.published_at for i in items if i.published_at]
+    newest = max(dated) if dated else None
+    res.update(items=len(items), newest=newest.date().isoformat() if newest else None)
+    if not items:
+        res.update(verdict="EMPTY", detail="valid feed but no items inside the lookback window")
+    elif newest is None:
+        res.update(verdict="CHECK", detail="items have no dates")
+    elif (now or datetime.now(timezone.utc)).replace(tzinfo=None) - newest > timedelta(days=60):
+        res.update(verdict="STALE", detail="newest item older than 60 days")
+    return res
