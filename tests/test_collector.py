@@ -99,3 +99,15 @@ def test_canonical_url_rules():
 def test_future_date_rejected():
     assert parse_pub_date("Fri, 01 Jan 2027 00:00:00 GMT", now=NOW) is None
     assert parse_pub_date("garbage", now=NOW) is None
+
+
+def test_retry_after_header_is_obeyed_up_to_a_limit():
+    class R(FakeResp):
+        def __init__(self, status, ra):
+            super().__init__(status)
+            self.headers = {"Retry-After": ra}
+
+    sleeps: list[float] = []
+    sess = FakeSession(ALLOW, [R(429, "30"), R(429, "9999"), FakeResp(200, FEED)])
+    assert fetcher(sess, sleeps).get(Q.url).status == 200
+    assert 30.0 in sleeps and 120.0 in sleeps and 9999.0 not in sleeps

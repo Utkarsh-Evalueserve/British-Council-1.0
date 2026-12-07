@@ -12,6 +12,7 @@ import requests
 
 log = logging.getLogger(__name__)
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
+MAX_RETRY_AFTER = 120   # never wait longer than this for one retry (seconds)
 
 
 class RobotsDisallowed(Exception):
@@ -101,8 +102,12 @@ class PoliteFetcher:
                 resp = self.session.get(url, timeout=self.timeout, allow_redirects=False)
                 self._last_request = time.monotonic()
                 if resp.status_code in RETRY_STATUS and attempt <= self.max_retries:
-                    log.warning("HTTP %s from %s (attempt %d)", resp.status_code, url, attempt)
-                    self._sleep(self.backoff ** attempt)
+                    wait = self.backoff ** attempt
+                    ra = (getattr(resp, "headers", None) or {}).get("Retry-After")
+                    if ra and str(ra).strip().isdigit():       # the site told us how long to wait: obey it
+                        wait = max(wait, min(int(ra), MAX_RETRY_AFTER))
+                    log.warning("HTTP %s from %s (attempt %d); waiting %.0fs", resp.status_code, url, attempt, wait)
+                    self._sleep(wait)
                     continue
                 headers = getattr(resp, "headers", None) or {}
                 out = FetchResult(url, resp.status_code, resp.content, attempt, url,
