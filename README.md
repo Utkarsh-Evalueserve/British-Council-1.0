@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 2 (free-source collection + SQLite storage, POC subset).**
+**Status: Phase 3 (entity tagging, geo-tagging, deduplication) on top of Phase 2 collection.**
 
 ## Setup
 1. Install Python 3.11+.
@@ -31,3 +31,17 @@ and unverified: test each URL, then set `Enabled by Default?` to Yes. Google New
 default because its robots.txt disallows it (`--source google_news_rss` exists but will be blocked).
 The POC subset lives in `config/poc_subset.json`. A live run is refused until the USER_AGENT contact is set,
 and every fetch honours robots.txt. Each attempt (ok / blocked / error) is written to the `fetch_log` table.
+
+## Phase 3: tag, geo-tag, deduplicate
+```bash
+python main.py --samples      # run samples/sample_articles.csv through the real rules and print results
+python main.py --process      # process articles already collected in the database
+```
+- **Tagging** uses only workbook data (names, products, subsidiaries, local names). Ambiguous names (ETS, ACT...)
+  need a context signal (`config/context_terms.txt`, a product/parent of the same group, or the official domain);
+  otherwise they are stored as `needs_review`, never forced. Optional Company Master columns
+  `Context Terms` and `Exclusion Terms` (semicolon lists) are used if you add them.
+- **Geo-tagging** uses the Country-Language Master plus `config/geo_aliases.csv` (UK, USA...).
+- **Dedup** runs D-001..D-004 and D-006. D-005 (needs article body text) and D-007 (needs machine translation)
+  are intentionally not active.
+- Add your own sample rows to the CSV (with the expected result) and re-run `python -m pytest`.

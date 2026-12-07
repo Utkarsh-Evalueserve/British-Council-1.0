@@ -64,7 +64,52 @@ class RawArticle(Base):
     snippet: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime)  # UTC
     query_language: Mapped[str | None] = mapped_column(String(20))
+    # Phase 3 outputs (processing)
+    duplicate_of: Mapped[int | None] = mapped_column(Integer)           # D-002/D-003 exact duplicate root
+    duplicate_cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)  # root id; == id for roots
+    story_cluster_id: Mapped[int | None] = mapped_column(Integer, index=True)      # D-006 syndication
+    dedup_rule: Mapped[str | None] = mapped_column(String(10))
+    publisher_country: Mapped[str | None] = mapped_column(String(20))   # G-001 origin signal
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime)
     collected_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ArticleTag(Base):
+    """Company attribution for a raw article (T-001..T-004). One row per article x company."""
+    __tablename__ = "article_tags"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("raw_articles.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(20), index=True)
+    matched_alias: Mapped[str] = mapped_column(Text)
+    entity_type: Mapped[str] = mapped_column(String(100))
+    relationship_type: Mapped[str] = mapped_column(String(40))
+    matched_in: Mapped[str] = mapped_column(String(10))
+    confidence: Mapped[float] = mapped_column()
+    status: Mapped[str] = mapped_column(String(15))          # accepted | needs_review
+    review_flag: Mapped[bool] = mapped_column(default=False)
+    reasons: Mapped[str | None] = mapped_column(Text)
+    local_name_id: Mapped[str | None] = mapped_column(String(20))
+    also_matched: Mapped[str | None] = mapped_column(Text)
+
+
+class RejectedMatch(Base):
+    """T-005: suppressed matches with a reason code for QA."""
+    __tablename__ = "rejected_matches"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("raw_articles.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(20))
+    alias: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+
+
+class ArticleGeo(Base):
+    """G-002 geography tags (multi-country allowed)."""
+    __tablename__ = "article_geo"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("raw_articles.id"), index=True)
+    geography_id: Mapped[str] = mapped_column(String(20), index=True)
+    confidence: Mapped[float] = mapped_column()
+    signals: Mapped[str | None] = mapped_column(Text)
 
 
 class Store:

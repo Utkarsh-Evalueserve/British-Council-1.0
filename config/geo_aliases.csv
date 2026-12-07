@@ -1,0 +1,11 @@
+Geography ID,Alias,Case Sensitive?
+GEO-074,UK,Yes
+GEO-074,U.K.,Yes
+GEO-074,Britain,No
+GEO-074,Great Britain,No
+GEO-077,USA,Yes
+GEO-077,U.S.,Yes
+GEO-077,U.S.A.,Yes
+GEO-077,America,No
+GEO-073,UAE,Yes
+GEO-016,PRC,Yes

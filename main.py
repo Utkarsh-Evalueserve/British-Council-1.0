@@ -20,6 +20,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--validate-only", action="store_true", help="load and validate, then exit")
     p.add_argument("--dry-run", action="store_true",
                    help="print planned queries and estimated Parallel.ai calls; no network calls")
+    p.add_argument("--process", action="store_true",
+                   help="tag, geo-tag and deduplicate articles already stored in --db")
+    p.add_argument("--samples", action="store_true",
+                   help="run samples/sample_articles.csv through tagging, geo and dedup and print results")
     p.add_argument("--poc", action="store_true",
                    help="use the POC subset in config/poc_subset.json (overrides --groups/--countries)")
     p.add_argument("--groups", help="subset: comma-separated Company IDs or group names")
@@ -78,6 +82,38 @@ def run_collect(wb, args) -> int:
     return 0
 
 
+def run_process_cmd(wb, args) -> int:
+    """Phase 3: tag + geo-tag + dedup stored articles."""
+    from src.processing.entity_tagger import EntityTagger
+    from src.processing.geo_tagger import GeoTagger
+    from src.processing.pipeline import process_articles
+    from src.storage.db import Store
+
+    stats = process_articles(Store(args.db), EntityTagger(wb), GeoTagger(wb),
+                             wb.runtime["FUZZY_TITLE_THRESHOLD"], wb.runtime["DEDUP_WINDOW_DAYS"])
+    for k, v in vars(stats).items():
+        print(f"  {k}: {v}")
+    return 0
+
+
+def run_samples_cmd(wb) -> int:
+    """Print tagging / geo / dedup outcomes for the bundled sample articles."""
+    from src.processing.samples import describe, load_samples, run_samples
+
+    store, ids, stats = run_samples(wb)
+    notes = {r["sample_id"]: r["note"] for r in load_samples()}
+    for d in describe(store, ids):
+        print(f"{d['sample_id']}  {d['title'][:62]}")
+        print(f"      tags   : accepted={d['accepted']} review={d['review']}")
+        for t in d["tags"]:
+            print(f"               {t[0]} via '{t[1]}' [{t[2]}] conf={t[3]} {t[4] or ''}")
+        print(f"      geo    : {d['geo']}   dedup: dup_of={d['duplicate_of']} cluster={d['cluster']} "
+              f"rule={d['rule']} story={d['story']}")
+        print(f"      note   : {notes[d['sample_id']]}")
+    print("\nSummary:", vars(stats))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # native-script names must print on Windows consoles
@@ -106,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.validate_only:
         return 0
+    if args.samples:
+        return run_samples_cmd(wb)
+    if args.process:
+        return run_process_cmd(wb, args)
     if args.collect and not args.dry_run:
         return run_collect(wb, args)
     if not args.dry_run:
