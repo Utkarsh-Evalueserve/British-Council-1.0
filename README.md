@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 3 (entity tagging, geo-tagging, deduplication) on top of Phase 2 collection.**
+**Status: Phase 4 (official-site collector) on top of Phases 1-3.**
 
 ## Setup
 1. Install Python 3.11+.
@@ -51,3 +51,20 @@ python main.py --process      # process articles already collected in the databa
 2. `python main.py --check-feeds` and read the verdict per feed (OK / FAIL / BLOCKED / EMPTY / STALE).
 3. Publisher Feeds tab: set `Enabled by Default?` to Yes for OK feeds only; fix or delete URLs that FAIL; never enable BLOCKED feeds.
 4. `python main.py --poc --collect`, then `python main.py --process`.
+
+## Where the output is
+- Raw database: `data/news_monitor.sqlite` (open with the VS Code "SQLite Viewer" extension).
+- Excel/CSV for reading: `python main.py --export` writes `output/news_<date>.xlsx` and `.csv`
+  (one row per unique article x company; duplicates merged; `Review Flag` marks uncertain matches).
+  Run `--process` first so articles are tagged.
+
+## Phase 4: official company sites
+```bash
+python main.py --poc --check-sites                 # discover how to follow each site (RSS / sitemap / page links)
+python main.py --poc --collect --source official_site
+python main.py --poc --collect --source all        # publisher feeds + official sites
+```
+Discovery order: advertised RSS/Atom -> common feed paths -> sitemap -> newsroom page links. The result is
+cached in the database (re-checked every 7-30 days). Sites that block robots.txt, or answer 401/403/CAPTCHA, are
+logged and skipped, never bypassed. Only title, URL, date and a short description are stored. Items already
+stored are not re-added, and a site is skipped if fetched successfully within its cadence (`--force` overrides).

@@ -22,7 +22,7 @@ class FakeSession:
     def __init__(self, robots, feeds):
         self.headers, self.robots, self.feeds, self.calls = {}, robots, list(feeds), []
 
-    def get(self, url, timeout=None):
+    def get(self, url, timeout=None, **kw):
         self.calls.append(url)
         if url.endswith("/robots.txt"):
             return self.robots

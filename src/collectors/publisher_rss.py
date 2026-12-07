@@ -150,3 +150,11 @@ def check_feed(fetcher: PoliteFetcher, feed: PlannedFeed, now: datetime | None =
     elif (now or datetime.now(timezone.utc)).replace(tzinfo=None) - newest > timedelta(days=60):
         res.update(verdict="STALE", detail="newest item older than 60 days")
     return res
+
+
+def is_feed_due(store: Store, feed: PlannedFeed, force: bool = False) -> bool:
+    """True when the feed has not been fetched successfully within its cadence."""
+    if force:
+        return True
+    last = store.last_ok(feed.feed_id)
+    return last is None or datetime.now(timezone.utc).replace(tzinfo=None) - last >= timedelta(hours=feed.cadence_hours)

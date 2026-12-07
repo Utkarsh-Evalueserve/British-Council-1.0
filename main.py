@@ -22,6 +22,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="print planned queries and estimated Parallel.ai calls; no network calls")
     p.add_argument("--check-feeds", action="store_true",
                    help="test every feed in the Publisher Feeds tab (live network, nothing stored)")
+    p.add_argument("--export", action="store_true",
+                   help="write processed, de-duplicated, company-tagged articles to output/*.xlsx and .csv")
+    p.add_argument("--include-untagged", action="store_true", help="with --export: also list articles with no company tag")
+    p.add_argument("--check-sites", action="store_true",
+                   help="discover how to follow each official site (RSS / sitemap / page) and show the result")
+    p.add_argument("--force", action="store_true", help="ignore cadence: fetch even if fetched recently")
     p.add_argument("--process", action="store_true",
                    help="tag, geo-tag and deduplicate articles already stored in --db")
     p.add_argument("--samples", action="store_true",
@@ -32,7 +38,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--countries", help="subset: comma-separated Geography IDs, ISO codes or names")
     p.add_argument("--collect", action="store_true",
                    help="run enabled google_news_rss queries (live network) and store results")
-    p.add_argument("--source", choices=["publisher_rss", "google_news_rss"], default="publisher_rss",
+    p.add_argument("--source", choices=["publisher_rss", "official_site", "all", "google_news_rss"], default="publisher_rss",
                    help="free source to collect (google_news_rss is blocked by its robots.txt)")
     p.add_argument("--db", default="sqlite:///data/news_monitor.sqlite", help="SQLAlchemy database URL")
     p.add_argument("--max-queries", type=int, default=0, help="safety cap on queries this run (0 = no cap)")
@@ -57,23 +63,40 @@ def run_collect(wb, args) -> int:
                             rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
     store = Store(args.db)
     run_id = store.start_run(f"source={args.source} groups={args.groups} countries={args.countries}")
-    if args.source == "publisher_rss":
-        feeds = plan.feeds[: args.max_queries] if args.max_queries else plan.feeds
+    from src.collectors.google_news_rss import CollectStats
+    from src.collectors.official_site import collect_official_sites
+    from src.collectors.publisher_rss import is_feed_due
+
+    total = CollectStats()
+
+    def add(st) -> None:
+        for f in ("queries_attempted", "queries_ok", "articles_found", "articles_new", "outside_lookback",
+                  "robots_blocked", "errors"):
+            setattr(total, f, getattr(total, f) + getattr(st, f))
+        total.error_messages += st.error_messages
+
+    if args.source in ("publisher_rss", "all"):
+        feeds = [f for f in plan.feeds if is_feed_due(store, f, args.force)]
+        feeds = feeds[: args.max_queries] if args.max_queries else feeds
         if not feeds:
-            print("No enabled feeds in the 'Publisher Feeds' tab for this selection. "
-                  "Verify feeds and set 'Enabled by Default?' to Yes.")
-            store.finish_run(run_id)
-            return 0
-        print(f"Collecting {len(feeds)} publisher feeds")
-        stats = collect_publisher_feeds(feeds, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
-    else:
+            print("No enabled/due publisher feeds for this selection (enable verified feeds in the 'Publisher Feeds' tab).")
+        else:
+            print(f"Collecting {len(feeds)} publisher feeds")
+            add(collect_publisher_feeds(feeds, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"]))
+    if args.source in ("official_site", "all"):
+        sites = [q for q in plan.queries if q.source_type == "official_site"]
+        sites = sites[: args.max_queries] if args.max_queries else sites
+        print(f"Collecting {len(sites)} official sites (first run also discovers each site's feed/sitemap)")
+        add(collect_official_sites(sites, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], args.force))
+    if args.source == "google_news_rss":
         if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
             print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
             return 3
         queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
         queries = queries[: args.max_queries] if args.max_queries else queries
         print(f"Collecting {len(queries)} google_news_rss queries")
-        stats = collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"])
+        add(collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"]))
+    stats = total
     store.finish_run(run_id)
     print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "
           f"articles={stats.articles_found} new={stats.articles_new} "
@@ -81,6 +104,30 @@ def run_collect(wb, args) -> int:
           f"errors={stats.errors}")
     for msg in stats.error_messages[:10]:
         print(f"  error: {msg}")
+    return 0
+
+
+def run_check_sites(wb, args) -> int:
+    """Discover (and cache) the collection strategy for each planned official site."""
+    from src.collectors.http import PoliteFetcher
+    from src.collectors.official_site import get_strategy
+    from src.storage.db import Store
+
+    rt = wb.runtime
+    if rt["RUN_MODE"] == "production" and rt.user_agent_is_placeholder:
+        print("Refusing: set a real contact in USER_AGENT (Runtime Config tab) first.", file=sys.stderr)
+        return 3
+    plan = build_plan(wb, args.groups, args.countries)
+    sites = [q for q in plan.queries if q.source_type == "official_site"]
+    sites = sites[: args.max_queries] if args.max_queries else sites
+    fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
+                            rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
+    store = Store(args.db)
+    print(f"Discovering {len(sites)} sites (several polite requests each; this can take a while)...\n")
+    for q in sites:
+        st = get_strategy(fetcher, store, q, refresh=args.force)
+        print(f"{st.kind.upper():<10} {q.config_id} {q.monitoring_group[:28]:<28} {st.endpoint or st.page_url or '-'}  {st.notes}")
+    print("\nRSS/SITEMAP/PAGE = will be collected. BLOCKED/RESTRICTED = site says no (not bypassed). NONE/ERROR = nothing usable.")
     return 0
 
 
@@ -173,6 +220,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_samples_cmd(wb)
     if args.check_feeds:
         return run_check_feeds(wb)
+    if args.check_sites:
+        return run_check_sites(wb, args)
+    if args.export:
+        from src.reporting.export import export
+        from src.storage.db import Store
+        csv_p, xlsx_p, n = export(Store(args.db), wb, include_untagged=args.include_untagged)
+        print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}")
+        return 0
     if args.process:
         return run_process_cmd(wb, args)
     if args.collect and not args.dry_run:

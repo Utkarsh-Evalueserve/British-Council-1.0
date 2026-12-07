@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, select
+from sqlalchemy import DateTime, func, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
@@ -112,6 +112,19 @@ class ArticleGeo(Base):
     signals: Mapped[str | None] = mapped_column(Text)
 
 
+class SiteStrategy(Base):
+    """Discovered way to follow an official site (cached so discovery is not repeated every run)."""
+    __tablename__ = "site_strategies"
+    config_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(15))  # rss | sitemap | page | none | blocked | restricted | error
+    endpoint: Mapped[str | None] = mapped_column(Text)
+    page_url: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(String(20))
+    notes: Mapped[str | None] = mapped_column(Text)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    fail_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Store:
     """Thin repository around a SQLAlchemy engine."""
 
@@ -153,3 +166,26 @@ class Store:
         with self.session() as s:
             s.add(row)
             s.commit()
+
+    def get_strategy(self, config_id: str) -> SiteStrategy | None:
+        with self.session() as s:
+            row = s.get(SiteStrategy, config_id)
+            if row is not None:
+                s.expunge(row)
+            return row
+
+    def save_strategy(self, row: SiteStrategy) -> None:
+        with self.session() as s:
+            s.merge(row)
+            s.commit()
+
+    def known_urls(self, source_key: str) -> set[str]:
+        """Canonical URLs already stored for a config/feed (new-item detection)."""
+        with self.session() as s:
+            return set(s.scalars(select(RawArticle.canonical_url).where(RawArticle.source_key == source_key)))
+
+    def last_ok(self, key: str) -> datetime | None:
+        """Time of the last successful fetch for a config or feed ID."""
+        with self.session() as s:
+            return s.scalar(select(func.max(FetchLog.fetched_at)).where(
+                FetchLog.outcome == "ok", (FetchLog.config_id == key) | (FetchLog.feed_id == key)))
