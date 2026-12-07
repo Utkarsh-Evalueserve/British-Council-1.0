@@ -165,3 +165,25 @@ def test_official_source_tag_in_pipeline(wb):
     with store.session() as s:
         t = s.scalars(select(ArticleTag)).one()
     assert t.company_id == "CAP-036" and t.relationship_type == "OFFICIAL_SOURCE" and t.confidence == 1.0
+
+
+def test_news_page_matching_is_whole_word():
+    """Regression from a real site: '/step-1-express-your-interest/' must not match 'press'."""
+    from src.collectors.official_site import _news_pages
+    html = (b'<a href="/why-choose-us/join/step-1-express-your-interest/">Express your interest</a>'
+            b'<a href="/newsletter-signup">Newsletter</a><a href="/immediate-help">Immediate help</a>')
+    assert _news_pages(parse_html(html), "https://co.example.com/", "https://co.example.com/") == []
+    ok = b'<a href="/press">Press</a><a href="/media-centre">Media centre</a>'
+    assert _news_pages(parse_html(ok), "https://co.example.com/", "https://co.example.com/")[0].endswith("/press")
+
+
+def test_other_locale_news_page_ranks_lower():
+    from src.collectors.official_site import _news_pages
+    html = b'<a href="/es/blog/">Blog</a><a href="/blog/">Blog</a>'
+    pages = _news_pages(parse_html(html), "https://co.example.com/", "https://co.example.com/")
+    assert pages[0] == "https://co.example.com/blog/"
+
+
+def test_http_202_is_treated_as_restricted_not_error():
+    f, _ = fx({"https://co.example.com/": FakeResp(202, b"")})
+    assert discover(f, Q.url).kind == "restricted"

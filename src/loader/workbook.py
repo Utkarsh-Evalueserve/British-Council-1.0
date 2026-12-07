@@ -301,9 +301,10 @@ def load_workbook(path: str | Path) -> Workbook:
         pass  # covered by matrix check above
 
     # Consistency warnings (not fatal)
-    enabled_cr = set(sc.loc[sc["Enabled by Default?"] == "Yes", "Config ID"])
+    enabled_cr = set(sc.loc[(sc["Enabled by Default?"] == "Yes") & (sc["Source Type"] != "parallel_ai_fallback"),
+                            "Config ID"])
     if set(cr["Config ID"]) != enabled_cr:
-        warnings.append("Code-Ready Master Config IDs differ from enabled Search Configuration rows")
+        warnings.append("Code-Ready Master Config IDs differ from enabled free-source Search Configuration rows")
     en_pairs = set(zip(mx.loc[mx["Enabled by Default?"] == "Yes", "Company ID"],
                        mx.loc[mx["Enabled by Default?"] == "Yes", "Geography ID"]))
     gn = sc[(sc["Source Type"] == "google_news_rss") & (sc["Enabled by Default?"] == "Yes")]

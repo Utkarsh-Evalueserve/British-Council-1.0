@@ -189,7 +189,7 @@ def _fetch(fetcher: PoliteFetcher, url: str):
         return None, "blocked"
     except requests.RequestException as exc:
         return None, f"error: {type(exc).__name__}"
-    if r.status in (401, 403, 407):
+    if r.status in (401, 403, 407, 202):   # 202 on a page request is typically a bot-challenge placeholder
         return r, "restricted"
     if r.status != 200:
         return r, f"error: HTTP {r.status}"
@@ -205,19 +205,32 @@ def _feed_ok(body: bytes) -> bool:
         return False
 
 
+_LOCALE = re.compile(r"^[a-z]{2}(-[a-z]{2})?$")
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
+
+
 def _news_pages(p: PageParser, base: str, seed: str) -> list[str]:
+    """Likely newsroom/press/blog pages linked from a page. Whole-word matching only
+    (so 'express' never matches 'press'); a page in a different locale than the seed ranks lower."""
+    seed_first = (urlsplit(seed).path.strip("/").split("/") or [""])[0].lower()
     scored = []
     for href, text in p.anchors:
         url = urljoin(base, href)
         if href.startswith(("#", "mailto:", "tel:", "javascript:")) or not _same_site(url, seed):
             continue
-        hay = (urlsplit(url).path + " " + text).lower()
+        path = urlsplit(url).path
+        toks = set(_tokens(path)) | set(_tokens(text))
+        first = (path.strip("/").split("/") or [""])[0].lower()
+        foreign = bool(_LOCALE.match(first)) and first != seed_first
         for rank, w in enumerate(NEWS_WORDS):
-            if w in hay and len(text) <= 40:
-                scored.append((rank, len(urlsplit(url).path), url))
+            if w in toks and len(text) <= 40:
+                scored.append((foreign, rank, len(path), url))
                 break
     seen, out = set(), []
-    for _, _, u in sorted(scored):
+    for *_, u in sorted(scored):
         if canonicalize_url(u) not in seen:
             seen.add(canonicalize_url(u))
             out.append(u)
