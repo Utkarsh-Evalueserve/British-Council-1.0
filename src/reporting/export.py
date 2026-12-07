@@ -1,7 +1,7 @@
 """Interim export of processed articles to Excel/CSV (full run report arrives in Phase 6)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +15,7 @@ COLUMNS = ["Article Title", "URL", "Source", "Published (UTC)", "Language", "Mon
            "Review Reason", "Collection Method", "Source Type", "Copies Merged", "Story Cluster"]
 
 
-def build_rows(store: Store, wb: Workbook, include_untagged: bool = False) -> pd.DataFrame:
+def build_rows(store: Store, wb: Workbook, include_untagged: bool = False, window=None) -> pd.DataFrame:
     """One row per (unique article x company). Duplicates are merged into their cluster root."""
     names = dict(zip(wb["Company Master"]["Company ID"], wb["Company Master"]["Company / Organization"]))
     geo_names = dict(zip(wb["Country-Language Master"]["Geography ID"],
@@ -34,6 +34,9 @@ def build_rows(store: Store, wb: Workbook, include_untagged: bool = False) -> pd
             geos.setdefault(g.article_id, []).append(g)
         for root_id, group in members.items():
             root = next((a for a in group if a.id == root_id), group[0])
+            if window is not None and not window.contains(root.published_at.replace(tzinfo=timezone.utc)
+                                                          if root.published_at else None):
+                continue  # exact-date mode: undated or other-date articles are not exported
             best: dict[str, ArticleTag] = {}
             for a in group:
                 for t in tags.get(a.id, []):
@@ -61,13 +64,21 @@ def build_rows(store: Store, wb: Workbook, include_untagged: bool = False) -> pd
     return df.sort_values(["Review Flag", "Published (UTC)"], ascending=[True, False], na_position="last") if len(df) else df
 
 
-def export(store: Store, wb: Workbook, out_dir: str | Path = "output", include_untagged: bool = False) -> tuple[Path, Path, int]:
+def export(store: Store, wb: Workbook, out_dir: str | Path = "output", include_untagged: bool = False,
+           window=None) -> tuple[Path, Path, int]:
     """Write CSV (UTF-8 with BOM for Excel) and XLSX; returns (csv, xlsx, row_count)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
-    df = build_rows(store, wb, include_untagged)
-    csv_path, xlsx_path = out / f"news_{stamp}.csv", out / f"news_{stamp}.xlsx"
+    df = build_rows(store, wb, include_untagged, window)
+    name = f"news_{window.label()}" if window is not None else f"news_{stamp}"
+    csv_path, xlsx_path = out / f"{name}.csv", out / f"{name}.xlsx"
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     df.to_excel(xlsx_path, index=False, sheet_name="Articles")
     return csv_path, xlsx_path, len(df)
+
+
+def counts_by_date(df: pd.DataFrame, window) -> dict[str, int]:
+    """Exported rows per selected date (zeros included, so empty days are visible)."""
+    got = df["Published (UTC)"].dropna().dt.date.value_counts().to_dict() if len(df) else {}
+    return {d.isoformat(): int(got.get(d, 0)) for d in window.dates}

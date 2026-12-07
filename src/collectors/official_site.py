@@ -30,6 +30,7 @@ NEWS_WORDS = ("newsroom", "press", "media", "news", "blog", "stories", "announce
 COMMON_FEED_PATHS = ("/feed/", "/feed", "/rss.xml", "/rss", "/news/feed/", "/news/rss.xml", "/blog/feed/")
 MAX_PROBES = 7              # extra requests allowed while discovering one site
 MAX_PAGE_META = 10          # page fetches per site per run to read title/date tags
+MAX_PAGE_META_DATED = 30    # larger budget when the user asked for exact dates
 MAX_BODY = 600_000          # bytes parsed from any page
 SNIPPET_CHARS = 300
 _SKIP_EXT = re.compile(r"\.(jpg|jpeg|png|gif|svg|webp|css|js|zip|mp4|mp3|ico)(\?|$)", re.I)
@@ -328,14 +329,15 @@ def _row(q: PlannedQuery, run_id: int, title: str, url: str, published: datetime
 
 
 def _enrich(fetcher: PoliteFetcher, q: PlannedQuery, run_id: int, candidates: list[tuple[str, str | None, datetime | None]],
-            cutoff: datetime, lang: str | None, known: set[str]) -> tuple[list[RawArticle], int]:
-    """Read title/date tags for up to MAX_PAGE_META new URLs; apply the lookback window."""
+            cutoff: datetime, lang: str | None, known: set[str], window=None,
+            max_reads: int = MAX_PAGE_META) -> tuple[list[RawArticle], int]:
+    """Read title/date tags for up to ``max_reads`` new URLs; apply the lookback or exact-date window."""
     out, dropped, fetched = [], 0, 0
     for url, anchor_text, hint_date in candidates:
         if canonicalize_url(url) in known:
             continue
         title, desc, published = anchor_text, None, hint_date
-        if fetched < MAX_PAGE_META:
+        if fetched < max_reads:
             fetched += 1
             r, prob = _fetch(fetcher, url)
             if prob is None and r is not None:
@@ -344,7 +346,11 @@ def _enrich(fetcher: PoliteFetcher, q: PlannedQuery, run_id: int, candidates: li
                 desc, published = meta["description"], meta["published"] or published
         if not title:
             continue
-        if published is not None and published < cutoff:
+        if window is not None:
+            if not window.contains(published):
+                dropped += 1
+                continue
+        elif published is not None and published < cutoff:
             dropped += 1
             continue
         out.append(_row(q, run_id, title, url, published, desc, lang))
@@ -352,7 +358,7 @@ def _enrich(fetcher: PoliteFetcher, q: PlannedQuery, run_id: int, candidates: li
 
 
 def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: Store, run_id: int,
-                 max_results: int, now: datetime | None = None) -> tuple[list[RawArticle], int]:
+                 max_results: int, now: datetime | None = None, window=None) -> tuple[list[RawArticle], int]:
     """Collect new items for one site using its cached strategy. Returns (articles, dropped)."""
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=q.lookback_days)
@@ -363,7 +369,7 @@ def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: S
             raise requests.RequestException(prob)
         feed = PlannedFeed(q.config_id, q.monitoring_group, st.endpoint, q.geography_id,
                            st.language or q.language, q.priority, q.cadence_hours, q.lookback_days, max_results)
-        items, dropped = parse_publisher_feed(r.body, feed, run_id, max_results, now=now)
+        items, dropped = parse_publisher_feed(r.body, feed, run_id, max_results, now=now, window=window)
         for it in items:
             it.source_key, it.config_id, it.feed_id, it.company_id = q.config_id, q.config_id, None, q.company_id
             it.source_type, it.source_name = "official_site", q.monitoring_group
@@ -380,10 +386,12 @@ def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: S
         cands = []
         for u, m in _newsy(entries):
             d = _iso(m)
-            if d is None or d >= cutoff:
+            floor = window.start if window is not None else cutoff
+            if d is None or d >= floor:   # lastmod may be later than the publish date, so only a lower bound
                 cands.append((u, "", d))
         cands.sort(key=lambda c: c[2] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-        items, dropped = _enrich(fetcher, q, run_id, cands[:max_results], cutoff, st.language, known)
+        items, dropped = _enrich(fetcher, q, run_id, cands[:max_results], cutoff, st.language, known, window,
+                                 MAX_PAGE_META_DATED if window is not None else MAX_PAGE_META)
         return items, dropped
     if st.kind == "page":
         r, prob = _fetch(fetcher, st.page_url)
@@ -391,7 +399,8 @@ def collect_site(fetcher: PoliteFetcher, q: PlannedQuery, st: Strategy, store: S
             raise requests.RequestException(prob)
         links = article_links(parse_html(r.body), r.final_url or st.page_url, q.url or st.page_url)
         cands = [(u, t, None) for u, t in links[:max_results]]
-        return _enrich(fetcher, q, run_id, cands, cutoff, st.language, known)
+        return _enrich(fetcher, q, run_id, cands, cutoff, st.language, known, window,
+                       MAX_PAGE_META_DATED if window is not None else MAX_PAGE_META)
     return [], 0
 
 
@@ -422,9 +431,10 @@ def _is_due(store: Store, key: str, hours: int, force: bool) -> bool:
 
 
 def collect_official_sites(queries: list[PlannedQuery], fetcher: PoliteFetcher, store: Store, run_id: int,
-                           default_max_results: int, force: bool = False) -> CollectStats:
-    """Run each enabled official_site config that is due; log every outcome."""
+                           default_max_results: int, force: bool = False, window=None) -> CollectStats:
+    """Run each enabled official_site config that is due (always, when exact dates are given)."""
     stats = CollectStats()
+    force = force or window is not None
     for q in queries:
         if q.source_type != "official_site" or not q.url:
             continue
@@ -445,7 +455,7 @@ def collect_official_sites(queries: list[PlannedQuery], fetcher: PoliteFetcher, 
                     stats.errors += 1
                     stats.error_messages.append(f"{q.config_id}: {st.notes}")
             else:
-                items, dropped = collect_site(fetcher, q, st, store, run_id, min(q.max_results, default_max_results))
+                items, dropped = collect_site(fetcher, q, st, store, run_id, min(q.max_results, default_max_results), window=window)
                 row.items_found = len(items)
                 row.items_new = store.add_articles(items)
                 stats.queries_ok += 1

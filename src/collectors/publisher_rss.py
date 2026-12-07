@@ -35,11 +35,13 @@ def _iso_to_rfc(raw: str | None) -> datetime | None:
 
 
 def parse_publisher_feed(xml_bytes: bytes, feed: PlannedFeed, run_id: int, max_results: int,
-                         now: datetime | None = None) -> tuple[list[RawArticle], int]:
+                         now: datetime | None = None, window=None) -> tuple[list[RawArticle], int]:
     """Parse RSS 2.0 or Atom into RawArticle rows. Returns (articles, dropped_outside_lookback).
 
     Items with no date are kept (date unknown) so recall is not lost; items dated
     beyond clock skew are kept with date None (Q-001). Snippet is truncated feed text.
+    With ``window`` (a DateSelection) only items published on those exact dates are kept and the
+    lookback is ignored; undated items are excluded and counted in the returned total.
     """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=feed.lookback_days)
@@ -71,7 +73,11 @@ def parse_publisher_feed(xml_bytes: bytes, feed: PlannedFeed, run_id: int, max_r
         title = strip_html(title)
         if not link or not title:
             continue
-        if published is not None and published < cutoff:
+        if window is not None:
+            if not window.contains(published):
+                dropped += 1
+                continue
+        elif published is not None and published < cutoff:
             dropped += 1
             continue
         snippet = strip_html(summary)[:SNIPPET_CHARS] or None
@@ -88,7 +94,7 @@ def parse_publisher_feed(xml_bytes: bytes, feed: PlannedFeed, run_id: int, max_r
 
 
 def collect_publisher_feeds(feeds: list[PlannedFeed], fetcher: PoliteFetcher, store: Store,
-                            run_id: int, default_max_results: int) -> CollectStats:
+                            run_id: int, default_max_results: int, window=None) -> CollectStats:
     """Fetch each enabled feed once, store items, log every outcome."""
     stats = CollectStats()
     for f in feeds:
@@ -104,7 +110,7 @@ def collect_publisher_feeds(feeds: list[PlannedFeed], fetcher: PoliteFetcher, st
                 stats.error_messages.append(f"{f.feed_id} {f.publisher}: HTTP {res.status}")
             else:
                 items, dropped = parse_publisher_feed(
-                    res.body, f, run_id, min(f.max_results, default_max_results))
+                    res.body, f, run_id, min(f.max_results, default_max_results), window=window)
                 row.items_found = len(items)
                 row.items_new = store.add_articles(items)
                 stats.queries_ok += 1

@@ -22,6 +22,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="print planned queries and estimated Parallel.ai calls; no network calls")
     p.add_argument("--check-feeds", action="store_true",
                    help="test every feed in the Publisher Feeds tab (live network, nothing stored)")
+    p.add_argument("--date", help="exact publication date(s), UTC, for --collect/--export: "
+                   "2026-12-05  |  2026-12-03,2026-12-05  |  2026-12-01..2026-12-05. If omitted you are asked.")
     p.add_argument("--export", action="store_true",
                    help="write processed, de-duplicated, company-tagged articles to output/*.xlsx and .csv")
     p.add_argument("--include-untagged", action="store_true", help="with --export: also list articles with no company tag")
@@ -58,11 +60,15 @@ def run_collect(wb, args) -> int:
         print("Refusing live run: USER_AGENT in Runtime Config still has the 'contact-email' "
               "placeholder. Put a real contact there first.", file=sys.stderr)
         return 3
+    window = resolve_dates(args)
+    if window is None:
+        return 2
+    print("Note: feeds and newsroom pages only show recent items (days to weeks), so older dates may return little.")
     plan = build_plan(wb, args.groups, args.countries)
     fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
                             rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
     store = Store(args.db)
-    run_id = store.start_run(f"source={args.source} groups={args.groups} countries={args.countries}")
+    run_id = store.start_run(f"source={args.source} dates={window.label()} groups={args.groups} countries={args.countries}")
     from src.collectors.google_news_rss import CollectStats
     from src.collectors.official_site import collect_official_sites
     from src.collectors.publisher_rss import is_feed_due
@@ -76,18 +82,18 @@ def run_collect(wb, args) -> int:
         total.error_messages += st.error_messages
 
     if args.source in ("publisher_rss", "all"):
-        feeds = [f for f in plan.feeds if is_feed_due(store, f, args.force)]
+        feeds = [f for f in plan.feeds if is_feed_due(store, f, args.force or window is not None)]
         feeds = feeds[: args.max_queries] if args.max_queries else feeds
         if not feeds:
             print("No enabled/due publisher feeds for this selection (enable verified feeds in the 'Publisher Feeds' tab).")
         else:
             print(f"Collecting {len(feeds)} publisher feeds")
-            add(collect_publisher_feeds(feeds, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"]))
+            add(collect_publisher_feeds(feeds, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], window))
     if args.source in ("official_site", "all"):
         sites = [q for q in plan.queries if q.source_type == "official_site"]
         sites = sites[: args.max_queries] if args.max_queries else sites
         print(f"Collecting {len(sites)} official sites (first run also discovers each site's feed/sitemap)")
-        add(collect_official_sites(sites, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], args.force))
+        add(collect_official_sites(sites, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], args.force, window))
     if args.source == "google_news_rss":
         if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
             print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
@@ -95,12 +101,12 @@ def run_collect(wb, args) -> int:
         queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
         queries = queries[: args.max_queries] if args.max_queries else queries
         print(f"Collecting {len(queries)} google_news_rss queries")
-        add(collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"]))
+        add(collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], window))
     stats = total
     store.finish_run(run_id)
     print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "
           f"articles={stats.articles_found} new={stats.articles_new} "
-          f"outside_lookback={stats.outside_lookback} robots_blocked={stats.robots_blocked} "
+          f"not_on_selected_dates_or_undated={stats.outside_lookback} robots_blocked={stats.robots_blocked} "
           f"errors={stats.errors}")
     for msg in stats.error_messages[:10]:
         print(f"  error: {msg}")
@@ -188,6 +194,28 @@ def run_samples_cmd(wb) -> int:
     return 0
 
 
+def resolve_dates(args):
+    """Return the user's DateSelection. Never guesses: asks, or stops if it cannot ask."""
+    from src.processing.dates import parse_dates
+
+    spec = args.date
+    if not spec:
+        if not sys.stdin.isatty():
+            print("Please give the date(s) you want with --date (e.g. --date 2026-12-05, "
+                  "--date 2026-12-03,2026-12-05 or --date 2026-12-01..2026-12-05).", file=sys.stderr)
+            return None
+        print("Which publication date(s) do you want data for? (UTC)\n"
+              "  one date: 2026-12-05   several: 2026-12-03,2026-12-05   range: 2026-12-01..2026-12-05")
+        spec = input("Date(s): ").strip()
+    try:
+        sel = parse_dates(spec)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return None
+    print(f"Dates selected ({len(sel.dates)}): {', '.join(d.isoformat() for d in sel.dates)}")
+    return sel
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # native-script names must print on Windows consoles
@@ -223,10 +251,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_sites:
         return run_check_sites(wb, args)
     if args.export:
-        from src.reporting.export import export
+        from src.reporting.export import build_rows, counts_by_date, export
         from src.storage.db import Store
-        csv_p, xlsx_p, n = export(Store(args.db), wb, include_untagged=args.include_untagged)
-        print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}")
+        sel = resolve_dates(args)
+        if sel is None:
+            return 2
+        store = Store(args.db)
+        csv_p, xlsx_p, n = export(store, wb, include_untagged=args.include_untagged, window=sel)
+        print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}\nRows per date:")
+        for d, c in counts_by_date(build_rows(store, wb, args.include_untagged, sel), sel).items():
+            print(f"  {d}: {c}" + ("   <- nothing stored; run --collect for this date, "
+                                   "feeds may not reach back that far" if c == 0 else ""))
         return 0
     if args.process:
         return run_process_cmd(wb, args)
@@ -238,6 +273,11 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = build_plan(wb, args.groups, args.countries)
     print("\nDRY RUN - no network calls made\n")
+    if args.date:
+        sel = resolve_dates(args)
+        if sel is None:
+            return 2
+        print("A real --collect/--export would use exactly these dates (publication date, UTC).\n")
     by = Counter((q.source_type, q.priority) for q in plan.queries)
     print(f"Planned queries: {len(plan.queries)}")
     for (src, pri), n in sorted(by.items()):

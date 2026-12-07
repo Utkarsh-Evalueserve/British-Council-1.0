@@ -1,7 +1,7 @@
 # Ed-Tech Global News Monitoring Tool
 
 Low-cost, multilingual news monitoring driven entirely by the Excel workbook in `config/`.
-**Status: Phase 4 (official-site collector) on top of Phases 1-3.**
+**Status: Phase 4 (official-site collector) + exact-date runs, on top of Phases 1-3.**
 
 ## Setup
 1. Install Python 3.11+.
@@ -68,3 +68,22 @@ Discovery order: advertised RSS/Atom -> common feed paths -> sitemap -> newsroom
 cached in the database (re-checked every 7-30 days). Sites that block robots.txt, or answer 401/403/CAPTCHA, are
 logged and skipped, never bypassed. Only title, URL, date and a short description are stored. Items already
 stored are not re-added, and a site is skipped if fetched successfully within its cadence (`--force` overrides).
+
+## You choose the dates (nothing runs on its own)
+`--collect` and `--export` always need the publication date(s) you want (UTC). Pass them, or leave `--date` out
+and the tool asks you:
+```bash
+python main.py --poc --collect --source all --date 2026-12-05
+python main.py --poc --collect --source all --date 2026-12-03,2026-12-05
+python main.py --poc --collect --source all --date 2026-12-01..2026-12-05
+python main.py --process
+python main.py --export --date 2026-12-05     # output/news_2026-12-05.xlsx
+```
+Only articles *published on those exact dates* are kept (undated items cannot be confirmed, so they are excluded).
+Feeds and newsroom pages only expose recent items, so dates older than a few weeks may return little; the export
+lists rows per date so empty days are visible. Exact-date runs ignore the cadence check. Future dates are refused.
+The tool has no built-in schedule: when scheduling is added (Phase 6) you will still pass the dates explicitly.
+
+## Parallel.ai key (used from Phase 5)
+Copy `.env.example` to `.env` and put `PARALLEL_API_KEY=...` in it. Parallel.ai stays off unless
+`PARALLEL_AI_ENABLED` = true in Runtime Config and the specific `parallel_ai_fallback` rows you want are set to Yes.

@@ -31,7 +31,7 @@ class CollectStats:
 
 
 def parse_feed(xml_bytes: bytes, q: PlannedQuery, run_id: int, max_results: int,
-               now: datetime | None = None) -> tuple[list[RawArticle], int]:
+               now: datetime | None = None, window=None) -> tuple[list[RawArticle], int]:
     """Parse RSS into RawArticle rows, applying the lookback window and result cap.
 
     Returns (articles, number_dropped_outside_lookback). The RSS description holds only
@@ -53,7 +53,11 @@ def parse_feed(xml_bytes: bytes, q: PlannedQuery, run_id: int, max_results: int,
         source_name = (src_el.text or "").strip() if src_el is not None else None
         source_url = src_el.get("url") if src_el is not None else None
         published = parse_pub_date(item.findtext("pubDate"), now=now)
-        if published is not None and published < cutoff:
+        if window is not None:
+            if not window.contains(published):
+                dropped += 1
+                continue
+        elif published is not None and published < cutoff:
             dropped += 1
             continue
         guid = (item.findtext("guid") or link).strip()
@@ -70,7 +74,7 @@ def parse_feed(xml_bytes: bytes, q: PlannedQuery, run_id: int, max_results: int,
 
 
 def collect_google_news(queries: list[PlannedQuery], fetcher: PoliteFetcher, store: Store,
-                        run_id: int, default_max_results: int) -> CollectStats:
+                        run_id: int, default_max_results: int, window=None) -> CollectStats:
     """Run each google_news_rss query, store results and log every outcome."""
     stats = CollectStats()
     for q in queries:
@@ -87,7 +91,7 @@ def collect_google_news(queries: list[PlannedQuery], fetcher: PoliteFetcher, sto
                 stats.errors += 1
                 stats.error_messages.append(f"{q.config_id}: HTTP {res.status}")
             else:
-                items, dropped = parse_feed(res.body, q, run_id, min(q.max_results, default_max_results))
+                items, dropped = parse_feed(res.body, q, run_id, min(q.max_results, default_max_results), window=window)
                 row.items_found = len(items)
                 row.items_new = store.add_articles(items)
                 stats.queries_ok += 1
