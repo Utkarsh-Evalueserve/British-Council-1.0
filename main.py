@@ -31,6 +31,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-paid", action="store_true", help="kill switch for this run: never call Parallel.ai")
     p.add_argument("--run-all", action="store_true",
                    help="for the dates you give: collect free sources -> process -> paid fallback (if allowed) -> process -> export")
+    p.add_argument("--report", action="store_true", help="print the run report for --date (also saved to output/)")
+    p.add_argument("--since", help="report period start, YYYY-MM-DD UTC (default: start of today)")
+    p.add_argument("--purge-old", action="store_true",
+                   help="show articles older than DATA_RETENTION_DAYS (add --yes to actually delete them)")
+    p.add_argument("--yes", action="store_true", help="confirm a destructive action such as --purge-old")
     p.add_argument("--export", action="store_true",
                    help="write processed, de-duplicated, company-tagged articles to output/*.xlsx and .csv")
     p.add_argument("--include-untagged", action="store_true", help="with --export: also list articles with no company tag")
@@ -75,7 +80,8 @@ def run_collect(wb, args) -> int:
     fetcher = PoliteFetcher(rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"], rt["MAX_RETRIES"],
                             rt["RETRY_BACKOFF_FACTOR"], rt["RESPECT_ROBOTS_TXT"])
     store = Store(args.db)
-    run_id = store.start_run(f"source={args.source} dates={window.label()} groups={args.groups} countries={args.countries}")
+    run_id = store.start_run(f"source={args.source} dates={window.label()} groups={args.groups} countries={args.countries}",
+                             kind="collect", dates_label=window.label())
     from src.collectors.google_news_rss import CollectStats
     from src.collectors.official_site import collect_official_sites
     from src.collectors.publisher_rss import is_feed_due
@@ -110,7 +116,7 @@ def run_collect(wb, args) -> int:
         print(f"Collecting {len(queries)} google_news_rss queries")
         add(collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], window))
     stats = total
-    store.finish_run(run_id)
+    store.finish_run(run_id, {k: v for k, v in vars(stats).items() if k != "error_messages"})
     print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "
           f"articles={stats.articles_found} new={stats.articles_new} "
           f"not_on_selected_dates_or_undated={stats.outside_lookback} robots_blocked={stats.robots_blocked} "
@@ -169,19 +175,60 @@ def run_check_feeds(wb) -> int:
     return 0
 
 
+def _since(args):
+    """Report period start: --run-all start time, --since date, or start of today (UTC)."""
+    from datetime import datetime
+
+    from src.reporting.report import start_of_today
+    if getattr(args, "_since_dt", None) is not None:
+        return args._since_dt
+    if args.since:
+        return datetime.fromisoformat(args.since)
+    return start_of_today()
+
+
+def _write_report(rep, sel) -> str:
+    from pathlib import Path
+    out = Path("output")
+    out.mkdir(exist_ok=True)
+    path = out / f"run_report_{sel.label()}.txt"
+    path.write_text(rep.text + "\n", encoding="utf-8")
+    return str(path)
+
+
+def run_report_cmd(wb, args) -> int:
+    from src.reporting.report import build_report
+    from src.storage.db import Store
+    sel = resolve_dates(args)
+    if sel is None:
+        return 2
+    rep = build_report(Store(args.db), wb, sel, _since(args))
+    print("\n" + rep.text + f"\n\nSaved: {_write_report(rep, sel)}")
+    return 0
+
+
 def run_export_cmd(wb, args) -> int:
-    from src.reporting.export import build_rows, counts_by_date, export
+    from src.reporting.export import export
+    from src.reporting.report import build_report
     from src.storage.db import Store
 
     sel = resolve_dates(args)
     if sel is None:
         return 2
     store = Store(args.db)
-    csv_p, xlsx_p, n = export(store, wb, include_untagged=args.include_untagged, window=sel)
-    print(f"Exported {n} rows\n  {xlsx_p}\n  {csv_p}\nRows per date:")
-    for d, c in counts_by_date(build_rows(store, wb, args.include_untagged, sel), sel).items():
-        print(f"  {d}: {c}" + ("   <- nothing stored; run --collect for this date, "
-                               "feeds may not reach back that far" if c == 0 else ""))
+    rep = build_report(store, wb, sel, _since(args))
+    csv_p, xlsx_p, n = export(store, wb, include_untagged=args.include_untagged, window=sel, report=rep)
+    print(f"Exported {n} article rows\n  {xlsx_p}\n  {csv_p}")
+    print("\n" + rep.text + f"\n\nSaved: {_write_report(rep, sel)}")
+    return 0
+
+
+def run_purge_cmd(wb, args) -> int:
+    from src.storage.db import Store
+    days = int(wb.runtime["DATA_RETENTION_DAYS"])
+    res = Store(args.db).purge_older_than(days, dry_run=not args.yes)
+    verb = "Deleted" if args.yes else "Would delete (add --yes to do it)"
+    print(f"{verb}: {res['articles']} articles older than {days} days (tags {res['tags']}, geo {res['geo']}, rejections {res['rejected']})")
     return 0
 
 
@@ -210,10 +257,11 @@ def run_fallback_cmd(wb, args) -> int:
         return 3
     plan = build_plan(wb, args.groups, args.countries)
     store = Store(args.db)
-    run_id = store.start_run(f"fallback dates={sel.label()} triggers={','.join(triggers)}")
+    run_id = store.start_run(f"fallback dates={sel.label()} triggers={','.join(triggers)}",
+                             kind="fallback", dates_label=sel.label())
     client = ParallelClient(os.environ["PARALLEL_API_KEY"], rt["USER_AGENT"], rt["FETCH_TIMEOUT_SECONDS"])
     st = run_fallback(wb, store, plan.fallback, sel, run_id, client, triggers, args.no_paid)
-    store.finish_run(run_id)
+    store.finish_run(run_id, {k: v for k, v in vars(st).items() if k != "messages"})
     print(f"Parallel.ai: eligible rows={st.eligible_rows} triggered={st.triggered_rows} "
           f"calls made={st.calls_made} failed={st.calls_failed} results={st.results_found} "
           f"new articles={st.articles_new}")
@@ -233,8 +281,10 @@ def run_all_cmd(wb, args) -> int:
     sel = resolve_dates(args)
     if sel is None:
         return 2
+    from datetime import datetime, timezone
     args.date = ",".join(d.isoformat() for d in sel.dates)   # reuse without prompting again
     args.source = "all"
+    args._since_dt = datetime.now(timezone.utc).replace(tzinfo=None)   # report covers only this run
     for step, fn in (("COLLECT (free sources)", run_collect), ("PROCESS", run_process_cmd),
                      ("PAID FALLBACK", run_fallback_cmd), ("PROCESS", run_process_cmd),
                      ("EXPORT", run_export_cmd)):
@@ -253,8 +303,11 @@ def run_process_cmd(wb, args) -> int:
     from src.processing.pipeline import process_articles
     from src.storage.db import Store
 
-    stats = process_articles(Store(args.db), EntityTagger(wb), GeoTagger(wb),
+    store = Store(args.db)
+    run_id = store.start_run("process", kind="process")
+    stats = process_articles(store, EntityTagger(wb), GeoTagger(wb),
                              wb.runtime["FUZZY_TITLE_THRESHOLD"], wb.runtime["DEDUP_WINDOW_DAYS"])
+    store.finish_run(run_id, vars(stats))
     for k, v in vars(stats).items():
         print(f"  {k}: {v}")
     return 0
@@ -334,6 +387,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_check_feeds(wb)
     if args.check_sites:
         return run_check_sites(wb, args)
+    if args.purge_old:
+        return run_purge_cmd(wb, args)
+    if args.report:
+        return run_report_cmd(wb, args)
     if args.run_all:
         return run_all_cmd(wb, args)
     if args.fallback:

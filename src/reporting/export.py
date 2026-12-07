@@ -64,9 +64,51 @@ def build_rows(store: Store, wb: Workbook, include_untagged: bool = False, windo
     return df.sort_values(["Review Flag", "Published (UTC)"], ascending=[True, False], na_position="last") if len(df) else df
 
 
+README_ROWS = [
+    ("Articles", "One row per unique article and company. Duplicates are merged ('Copies Merged' says how many)."),
+    ("Review Flag", "Yes = a person should check the match (ambiguous name, shared alias, parent mention, low confidence)."),
+    ("Review Reason", "Why it was flagged, e.g. ambiguous_alias_no_context, alias_shared_with:CAP-xxx, source_manual_review."),
+    ("Confidence", "1.0 exact unambiguous match in the title; lower when matched in the snippet, ambiguous or indirect."),
+    ("Matched Alias / Entity Type", "The name found and what it is (product, subsidiary, local name, official source ...)."),
+    ("Collection Method", "free = RSS / company site; paid = Parallel.ai fallback."),
+    ("Country", "Countries with explicit evidence in the article (name in title, or two supporting signals)."),
+    ("Language", "Language of the feed/search that produced the article (not detected from the text)."),
+    ("Dates", "Published date in UTC. Only the dates you requested are included."),
+]
+
+
+def _style(ws, widths: dict[str, int], review_col: str | None = None) -> None:
+    from openpyxl.styles import Alignment, Font, PatternFill
+    head = PatternFill("solid", fgColor="1F3864")
+    for c in ws[1]:
+        c.font, c.fill = Font(bold=True, color="FFFFFF"), head
+        c.alignment = Alignment(vertical="center", wrap_text=True)
+    ws.freeze_panes = "A2"
+    if ws.max_row > 1:
+        ws.auto_filter.ref = ws.dimensions
+    for i, c in enumerate(ws[1], 1):
+        ws.column_dimensions[c.column_letter].width = widths.get(str(c.value), 18)
+    if review_col:
+        idx = next((i for i, c in enumerate(ws[1], 1) if c.value == review_col), None)
+        if idx:
+            amber = PatternFill("solid", fgColor="FFE699")
+            for row in ws.iter_rows(min_row=2):
+                if row[idx - 1].value == "Yes":
+                    for c in row:
+                        c.fill = amber
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            if hasattr(c.value, "year") and c.number_format == "General":
+                c.number_format = "yyyy-mm-dd hh:mm"
+
+
 def export(store: Store, wb: Workbook, out_dir: str | Path = "output", include_untagged: bool = False,
-           window=None) -> tuple[Path, Path, int]:
-    """Write CSV (UTF-8 with BOM for Excel) and XLSX; returns (csv, xlsx, row_count)."""
+           window=None, report=None) -> tuple[Path, Path, int]:
+    """Write CSV (UTF-8 with BOM, Articles only) and a formatted XLSX.
+
+    The workbook has sheets: Articles, Review Queue, Run Report, Problems, Paid Calls, Read Me.
+    Returns (csv_path, xlsx_path, article_row_count).
+    """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
@@ -74,7 +116,22 @@ def export(store: Store, wb: Workbook, out_dir: str | Path = "output", include_u
     name = f"news_{window.label()}" if window is not None else f"news_{stamp}"
     csv_path, xlsx_path = out / f"{name}.csv", out / f"{name}.xlsx"
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
-    df.to_excel(xlsx_path, index=False, sheet_name="Articles")
+    flagged = df[df["Review Flag"] == "Yes"] if len(df) else df
+    with pd.ExcelWriter(xlsx_path, engine="openpyxl") as w:
+        df.to_excel(w, index=False, sheet_name="Articles")
+        flagged.to_excel(w, index=False, sheet_name="Review Queue")
+        if report is not None:
+            report.frame().to_excel(w, index=False, sheet_name="Run Report")
+            (report.errors if len(report.errors) else pd.DataFrame(columns=["Source", "ID", "Company", "Outcome", "Detail", "URL"])
+             ).to_excel(w, index=False, sheet_name="Problems")
+            (report.paid if len(report.paid) else pd.DataFrame(columns=["Time (UTC)", "Company", "Reason", "Status"])
+             ).to_excel(w, index=False, sheet_name="Paid Calls")
+        pd.DataFrame(README_ROWS, columns=["Topic", "Meaning"]).to_excel(w, index=False, sheet_name="Read Me")
+        widths = {"Article Title": 60, "URL": 45, "Source": 24, "Published (UTC)": 18, "Monitoring Group": 28,
+                  "Matched Alias": 24, "Entity Type": 24, "Country": 20, "Review Reason": 40, "Query": 60,
+                  "Detail": 50, "Metric": 70, "Value": 70, "Meaning": 100, "Topic": 28, "Section": 20}
+        for ws in w.book.worksheets:
+            _style(ws, widths, "Review Flag" if ws.title in {"Articles", "Review Queue"} else None)
     return csv_path, xlsx_path, len(df)
 
 

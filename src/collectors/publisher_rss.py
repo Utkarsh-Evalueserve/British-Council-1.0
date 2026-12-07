@@ -100,7 +100,7 @@ def collect_publisher_feeds(feeds: list[PlannedFeed], fetcher: PoliteFetcher, st
     for f in feeds:
         stats.queries_attempted += 1
         row = FetchLog(run_id=run_id, feed_id=f.feed_id, geography_id=f.geography_id,
-                       url=f.url, outcome="ok")
+                       url=f.url, outcome="ok", source_type="publisher_rss")
         try:
             res = fetcher.get(f.url)
             row.http_status = res.status

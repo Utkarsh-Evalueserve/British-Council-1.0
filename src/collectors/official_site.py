@@ -443,7 +443,8 @@ def collect_official_sites(queries: list[PlannedQuery], fetcher: PoliteFetcher, 
             continue
         stats.queries_attempted += 1
         row = FetchLog(run_id=run_id, config_id=q.config_id, company_id=q.company_id,
-                       geography_id=q.geography_id, url=q.url, outcome="ok")
+                       geography_id=q.geography_id, url=q.url, outcome="ok",
+                       source_type="official_site")
         try:
             st = get_strategy(fetcher, store, q)
             row.url = st.endpoint or st.page_url or q.url

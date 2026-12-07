@@ -1,11 +1,17 @@
 """SQLite storage via SQLAlchemy 2.0 (portable to Postgres by changing the URL)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import DateTime, func, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, select
+import json
+import logging
+
+from sqlalchemy import DateTime, func, inspect, text, delete, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+
+log = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -22,6 +28,9 @@ class Run(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     note: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str | None] = mapped_column(String(20))          # collect | process | fallback | export
+    dates_label: Mapped[str | None] = mapped_column(String(200))  # dates the user asked for
+    stats: Mapped[str | None] = mapped_column(Text)               # JSON counters for the run report
 
 
 class FetchLog(Base):
@@ -34,6 +43,7 @@ class FetchLog(Base):
     company_id: Mapped[str | None] = mapped_column(String(20))
     geography_id: Mapped[str] = mapped_column(String(20))
     url: Mapped[str] = mapped_column(Text)
+    source_type: Mapped[str | None] = mapped_column(String(30))
     outcome: Mapped[str] = mapped_column(String(30))  # ok | robots_disallowed | http_error | error
     http_status: Mapped[int | None] = mapped_column(Integer)
     items_found: Mapped[int] = mapped_column(Integer, default=0)
@@ -155,20 +165,40 @@ class Store:
             Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(url)
         Base.metadata.create_all(self.engine)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add columns introduced by newer versions to an existing database (SQLite ALTER TABLE).
+
+        Never drops or rewrites data. New columns are added as nullable.
+        """
+        insp = inspect(self.engine)
+        with self.engine.begin() as conn:
+            for table in Base.metadata.sorted_tables:
+                have = {c["name"] for c in insp.get_columns(table.name)}
+                for col in table.columns:
+                    if col.name not in have:
+                        ddl = col.type.compile(self.engine.dialect)
+                        conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl}'))
+                        log.info("Database upgraded: added %s.%s", table.name, col.name)
 
     def session(self) -> Session:
         return Session(self.engine)
 
-    def start_run(self, note: str | None = None) -> int:
+    def start_run(self, note: str | None = None, kind: str | None = None,
+                  dates_label: str | None = None) -> int:
         with self.session() as s:
-            run = Run(note=note)
+            run = Run(note=note, kind=kind, dates_label=dates_label)
             s.add(run)
             s.commit()
             return run.id
 
-    def finish_run(self, run_id: int) -> None:
+    def finish_run(self, run_id: int, stats: dict | None = None) -> None:
         with self.session() as s:
-            s.get(Run, run_id).finished_at = utcnow()
+            run = s.get(Run, run_id)
+            run.finished_at = utcnow()
+            if stats is not None:
+                run.stats = json.dumps(stats, default=str)
             s.commit()
 
     def add_articles(self, items: list[RawArticle]) -> int:
@@ -235,3 +265,17 @@ class Store:
             s.refresh(row)
             s.expunge(row)
             return row
+
+    def purge_older_than(self, days: int, dry_run: bool = True) -> dict[str, int]:
+        """Delete articles (and their tags/geo/rejections) first collected more than ``days`` ago."""
+        cutoff = utcnow().replace(tzinfo=None) - timedelta(days=days)
+        with self.session() as s:
+            ids = list(s.scalars(select(RawArticle.id).where(RawArticle.collected_at < cutoff)))
+            out = {"articles": len(ids), "tags": 0, "geo": 0, "rejected": 0}
+            if ids and not dry_run:
+                out["tags"] = s.execute(delete(ArticleTag).where(ArticleTag.article_id.in_(ids))).rowcount
+                out["geo"] = s.execute(delete(ArticleGeo).where(ArticleGeo.article_id.in_(ids))).rowcount
+                out["rejected"] = s.execute(delete(RejectedMatch).where(RejectedMatch.article_id.in_(ids))).rowcount
+                s.execute(delete(RawArticle).where(RawArticle.id.in_(ids)))
+                s.commit()
+            return out

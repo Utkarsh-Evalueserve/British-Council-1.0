@@ -40,12 +40,17 @@ class DateSelection:
 
 
 def parse_dates(spec: str, today: date | None = None) -> DateSelection:
-    """Parse '2026-12-05', '2026-12-03,2026-12-05' or '2026-12-01..2026-12-05' (mixable)."""
+    """Parse '2026-12-05', '2026-12-03,2026-12-05' or '2026-12-01..2026-12-05' (mixable).
+
+    'today' and 'yesterday' (UTC) are accepted only when typed explicitly, e.g. in a scheduled task.
+    """
     today = today or datetime.now(timezone.utc).date()
     found: set[date] = set()
     for part in (p.strip() for p in spec.replace(";", ",").split(",") if p.strip()):
         try:
-            if ".." in part:
+            if part.lower() in {"today", "yesterday"}:   # optional shortcuts for scheduled tasks (UTC)
+                found.add(today - timedelta(days=1 if part.lower() == "yesterday" else 0))
+            elif ".." in part:
                 a, b = (date.fromisoformat(x.strip()) for x in part.split("..", 1))
                 if b < a:
                     raise ValueError(f"range end before start: {part}")

@@ -82,7 +82,8 @@ def collect_google_news(queries: list[PlannedQuery], fetcher: PoliteFetcher, sto
             continue
         stats.queries_attempted += 1
         row = FetchLog(run_id=run_id, config_id=q.config_id, company_id=q.company_id,
-                       geography_id=q.geography_id, url=q.url, outcome="ok")
+                       geography_id=q.geography_id, url=q.url, outcome="ok",
+                       source_type="google_news_rss")
         try:
             res = fetcher.get(q.url)
             row.http_status = res.status
