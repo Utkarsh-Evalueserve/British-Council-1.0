@@ -146,3 +146,31 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
     est = min(cap, len(fallback)) if rt["PARALLEL_AI_ENABLED"] else 0   # upper bound: every eligible row fires
     return Plan(queries, bool(rt["PARALLEL_AI_ENABLED"]), cap, est, skipped, feeds,
                 fallback if rt["PARALLEL_AI_ENABLED"] else [])
+
+
+def full_parallel_rows(wb: Workbook, groups: str | None = None) -> list[PlannedQuery]:
+    """One Parallel.ai web-search row per ACTIVE company (its Global query), ignoring the row's Enabled flag.
+
+    Used only by an explicit full run, where the user has chosen to search every company.
+    """
+    sc = wb["Search Configuration"]
+    cm = wb["Company Master"]
+    cl = wb["Country-Language Master"].set_index("Geography ID")
+    active = set(cm.loc[cm["Active?"] == "Yes", "Company ID"])
+    df = sc[(sc["Source Type"] == "parallel_ai_fallback") & (sc["Geography ID"] == "GEO-001")
+            & sc["Company ID"].isin(active)]
+    g = _csv(groups)
+    if g:
+        names = cm[cm["Company / Organization"].isin(g)]["Company ID"]
+        df = df[df["Company ID"].isin(g | set(names))]
+    cm_pri = dict(zip(cm["Company ID"], cm["Default Search Priority"]))
+    rows = []
+    for _, r in df.iterrows():
+        pri = cm_pri.get(r["Company ID"], r["Priority"])
+        rows.append(PlannedQuery(
+            config_id=r["Config ID"], company_id=r["Company ID"], monitoring_group=r["Monitoring Group"],
+            geography_id=r["Geography ID"], geography=cl.at[r["Geography ID"], "Normalized Geography"],
+            source_type="parallel_ai_fallback", priority=pri, cadence_hours=24, lookback_days=int(r["Lookback Days"]),
+            max_results=int(r["Max Results"]), query=None if pd.isna(r["Search Query"]) else str(r["Search Query"]),
+            url=None, language=None if pd.isna(r["Query Language Code"]) else str(r["Query Language Code"])))
+    return sorted(rows, key=lambda q: (PRIORITY_ORDER.get(q.priority, 9), q.config_id))

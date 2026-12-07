@@ -50,12 +50,15 @@ def process_articles(store: Store, tagger: EntityTagger, geo: GeoTagger,
                     local_name_id=m.local_name_id, also_matched="; ".join(m.also_matched) or None))
                 stats.tags_accepted += m.status == "accepted"
                 stats.tags_needs_review += m.status == "needs_review"
-            if a.source_type == "official_site" and a.company_id and \
+            if a.source_type in ("official_site", "parallel_ai_fallback") and a.company_id and \
                     all(m.company_id != a.company_id for m in out.matches):
-                s.add(ArticleTag(  # published on the company's own site: attribution is certain
+                official = a.source_type == "official_site"     # own site = certain; search = verified mention
+                s.add(ArticleTag(
                     article_id=a.id, company_id=a.company_id, matched_alias=a.source_name or a.publisher_domain or "",
-                    entity_type="Official source", relationship_type="OFFICIAL_SOURCE", matched_in="source",
-                    confidence=1.0, status="accepted", review_flag=False, reasons="official_site_source"))
+                    entity_type="Official source" if official else "Web search (verified mention)",
+                    relationship_type="OFFICIAL_SOURCE" if official else "SEARCH_VERIFIED", matched_in="source",
+                    confidence=1.0 if official else 0.9, status="accepted", review_flag=False,
+                    reasons="official_site_source" if official else "search_result_mentions_company"))
                 stats.tags_accepted += 1
                 stats.articles_tagged += not out.matches
             for r in out.rejected:

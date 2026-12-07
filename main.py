@@ -29,6 +29,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--triggers", default="failed,ambiguous,metadata_gap",
                    help="fallback triggers to use: failed, ambiguous, metadata_gap, zero (zero is opt-in)")
     p.add_argument("--no-paid", action="store_true", help="kill switch for this run: never call Parallel.ai")
+    p.add_argument("--full", action="store_true",
+                   help="SIMPLE MODE: for the date you give, search EVERY company in the workbook via Parallel.ai web search, "
+                        "its own website and the publisher feeds; then tag, de-duplicate and export")
+    p.add_argument("--max-paid", type=int, default=0,
+                   help="with --full: raise/lower the Parallel.ai call limit for this run only (default: the Runtime Config cap)")
     p.add_argument("--run-all", action="store_true",
                    help="for the dates you give: collect free sources -> process -> paid fallback (if allowed) -> process -> export")
     p.add_argument("--report", action="store_true", help="print the run report for --date (also saved to output/)")
@@ -276,6 +281,87 @@ def run_fallback_cmd(wb, args) -> int:
     return 0
 
 
+def run_full_cmd(wb, args) -> int:
+    """One command: web search (Parallel.ai) + company sites + publisher feeds for ALL companies, one date set."""
+    import os
+    from dataclasses import replace
+    from datetime import datetime, timezone
+
+    from src.collectors.parallel_fallback import ParallelClient, fallback_blocked_reason, run_fallback
+    from src.loader.runtime_config import RuntimeConfig
+    from src.planning.planner import build_plan, full_parallel_rows
+    from src.processing.entity_tagger import EntityTagger
+    from src.storage.db import Store
+
+    sel = resolve_dates(args)
+    if sel is None:
+        return 2
+    args.date = ",".join(d.isoformat() for d in sel.dates)
+    if args.max_paid:
+        wb = replace(wb, runtime=RuntimeConfig({**wb.runtime.values, "MAX_PARALLEL_REQUESTS_PER_DAY": args.max_paid}))
+    rt = wb.runtime
+    if rt["RUN_MODE"] == "production" and rt.user_agent_is_placeholder:
+        print("Refusing: set a real contact in USER_AGENT (Runtime Config tab) first.", file=sys.stderr)
+        return 3
+    use_paid = not args.no_paid
+    if use_paid and (why := fallback_blocked_reason(wb, require_enabled=False)):
+        print(f"Cannot use Parallel.ai: {why}.\nFix that, or add --no-paid to run without web search.", file=sys.stderr)
+        return 3
+    plan = build_plan(wb, args.groups, args.countries)
+    rows = full_parallel_rows(wb, args.groups) if use_paid else []
+    store = Store(args.db)
+    used, cap = store.paid_calls_today(), int(rt["MAX_PARALLEL_REQUESTS_PER_DAY"])
+    sites = [q for q in plan.queries if q.source_type == "official_site"]
+    print("\nFULL RUN PLAN")
+    print(f"  Dates (publication date, UTC): {', '.join(d.isoformat() for d in sel.dates)}")
+    print(f"  1) Parallel.ai web search : {len(rows)} companies (mode {rt['PARALLEL_CREDIT_MODE']}); "
+          f"daily limit {cap}, already used today {used}" if use_paid else "  1) Parallel.ai web search : OFF (--no-paid)")
+    if use_paid and len(rows) > cap - used:
+        print(f"     NOTE: only {max(cap - used, 0)} of {len(rows)} companies fit under the limit (High priority first). "
+              f"Add --max-paid {len(rows) + used} to cover all of them.")
+    if use_paid:
+        print("     Cost: one paid request per company. Parallel.ai listed 'fast' mode at about $1 per 1,000 requests "
+              "(checked 2026-12-07; confirm on their pricing page).")
+    print(f"  2) Company websites       : {len(sites)} enabled sites (RSS / sitemap / newsroom page)")
+    print(f"  3) Publisher feeds        : {len(plan.feeds)} enabled feeds")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Add --yes to confirm when running without a keyboard.", file=sys.stderr)
+            return 2
+        if input("Start now? [y/N]: ").strip().lower() not in {"y", "yes"}:
+            print("Cancelled. Nothing was run.")
+            return 0
+    args.source = "all"
+    args._since_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def parallel_step(w, a) -> int:
+        if not use_paid:
+            print("Skipped (--no-paid).")
+            return 0
+        run_id = store.start_run(f"full web search dates={sel.label()}", kind="fallback", dates_label=sel.label())
+        client = ParallelClient(os.environ["PARALLEL_API_KEY"], w.runtime["USER_AGENT"], w.runtime["FETCH_TIMEOUT_SECONDS"])
+        st = run_fallback(w, store, rows, sel, run_id, client, no_paid=a.no_paid, tagger=EntityTagger(w), all_companies=True)
+        store.finish_run(run_id, {k: v for k, v in vars(st).items() if k != "messages"})
+        print(f"Parallel.ai: companies searched={st.calls_made} (failed {st.calls_failed}), results={st.results_found}, "
+              f"new articles={st.articles_new}; limit use {st.used_today_before + st.calls_made}/{st.cap}")
+        if st.stopped_reason:
+            print(f"  stopped: {st.stopped_reason}")
+        for msg in st.messages[:10]:
+            print(f"  error: {msg}")
+        return 0
+
+    steps = (("1/4 COLLECT: company websites + publisher feeds", run_collect), ("2/4 PROCESS", run_process_cmd),
+             ("3/4 WEB SEARCH: Parallel.ai for every company", parallel_step), ("3b PROCESS", run_process_cmd),
+             ("4/4 EXPORT + RUN REPORT", run_export_cmd))
+    for title, fn in steps:
+        print(f"\n=== {title} ===")
+        code = fn(wb, args)
+        if code not in (0, None):
+            print(f"Stopped at '{title}' (exit code {code}).", file=sys.stderr)
+            return code
+    return 0
+
+
 def run_all_cmd(wb, args) -> int:
     """Chain the whole run for dates the user entered; paid fallback only when allowed."""
     sel = resolve_dates(args)
@@ -389,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_check_feeds(wb)
     if args.check_sites:
         return run_check_sites(wb, args)
+    if args.full:
+        return run_full_cmd(wb, args)
     if args.purge_old:
         return run_purge_cmd(wb, args)
     if args.report:

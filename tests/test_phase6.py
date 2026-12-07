@@ -71,7 +71,7 @@ def test_export_workbook_sheets_and_formatting(wb, tmp_path):
     rep = build_report(store, wb, WIN, LONG_AGO)
     csv_p, xlsx_p, n = export(store, wb, tmp_path, window=WIN, report=rep)
     book = openpyxl.load_workbook(xlsx_p)
-    assert book.sheetnames == ["Articles", "Review Queue", "Run Report", "Problems", "Paid Calls", "Read Me"]
+    assert book.sheetnames == ["Articles", "Review Queue", "Unmatched", "Run Report", "Problems", "Paid Calls", "Read Me"]
     arts, queue = book["Articles"], book["Review Queue"]
     assert arts.max_row - 1 == n and arts.freeze_panes == "A2" and arts.auto_filter.ref
     header = [c.value for c in arts[1]]

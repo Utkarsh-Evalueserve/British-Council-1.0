@@ -9,6 +9,22 @@ You choose the dates. **Nothing runs by itself.**
 
 ---------------------------------------------------------------------------------------------------
 
+## QUICK START: one command for everything
+```bash
+python main.py --full --date 2026-12-07
+```
+For the date(s) you give (or the ones you type when asked), this searches **every company in the workbook** three ways:
+1. **Web search** with Parallel.ai (one request per company; needs `PARALLEL_API_KEY` in `.env`),
+2. the **company's own website** (RSS / sitemap / newsroom page), and
+3. the **publisher feeds**,
+then tags articles to companies, removes duplicates, tags countries and writes `output/news_<date>.xlsx`.
+It first prints a plan (companies, sites, feeds, request count and limit) and asks `Start now? [y/N]`; add `--yes` to skip the question.
+- Parallel.ai limit: the Runtime Config cap is 100 requests/day; for all 182 companies add `--max-paid 182`.
+- `--no-paid` runs without web search. `--groups CAP-036,CAP-125` limits it to some companies.
+- The workbook sheet **Articles** has matched companies; **Unmatched** lists articles on your dates that matched no company.
+
+---------------------------------------------------------------------------------------------------
+
 ## 1. Set up (once)
 1. Install **Python 3.11+** (python.org, tick "Add to PATH") and **VS Code** with the Python extension.
 2. Get the project (`git clone ...`, or download the ZIP) and open the folder in VS Code.

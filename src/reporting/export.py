@@ -66,6 +66,7 @@ def build_rows(store: Store, wb: Workbook, include_untagged: bool = False, windo
 
 README_ROWS = [
     ("Articles", "One row per unique article and company. Duplicates are merged ('Copies Merged' says how many)."),
+    ("Unmatched", "Articles published on your dates that matched NO monitored company (for checking, not for reporting)."),
     ("Review Flag", "Yes = a person should check the match (ambiguous name, shared alias, parent mention, low confidence)."),
     ("Review Reason", "Why it was flagged, e.g. ambiguous_alias_no_context, alias_shared_with:CAP-xxx, source_manual_review."),
     ("Confidence", "1.0 exact unambiguous match in the title; lower when matched in the snippet, ambiguous or indirect."),
@@ -117,9 +118,14 @@ def export(store: Store, wb: Workbook, out_dir: str | Path = "output", include_u
     csv_path, xlsx_path = out / f"{name}.csv", out / f"{name}.xlsx"
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     flagged = df[df["Review Flag"] == "Yes"] if len(df) else df
+    everything = build_rows(store, wb, True, window)
+    unmatched = everything[everything["Company ID"].isna()] if len(everything) else everything
     with pd.ExcelWriter(xlsx_path, engine="openpyxl") as w:
         df.to_excel(w, index=False, sheet_name="Articles")
         flagged.to_excel(w, index=False, sheet_name="Review Queue")
+        unmatched.drop(columns=["Monitoring Group", "Company ID", "Matched Alias", "Entity Type", "Confidence",
+                                "Review Flag", "Review Reason"], errors="ignore").to_excel(
+            w, index=False, sheet_name="Unmatched")
         if report is not None:
             report.frame().to_excel(w, index=False, sheet_name="Run Report")
             (report.errors if len(report.errors) else pd.DataFrame(columns=["Source", "ID", "Company", "Outcome", "Detail", "URL"])

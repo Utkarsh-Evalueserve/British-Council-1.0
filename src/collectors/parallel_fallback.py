@@ -61,10 +61,13 @@ def kill_switch_reason(env: dict | None = None, kill_file: Path = KILL_FILE, no_
 
 
 def fallback_blocked_reason(wb: Workbook, env: dict | None = None, no_paid: bool = False,
-                            kill_file: Path = KILL_FILE) -> str | None:
-    """Pre-flight check (a): enabled in Runtime Config, mode valid, key present, no kill switch."""
+                            kill_file: Path = KILL_FILE, require_enabled: bool = True) -> str | None:
+    """Pre-flight check (a): enabled in Runtime Config, mode valid, key present, no kill switch.
+
+    ``require_enabled=False`` is used by an explicit full run (the user chose to search every company).
+    """
     rt = wb.runtime
-    if not rt["PARALLEL_AI_ENABLED"]:
+    if require_enabled and not rt["PARALLEL_AI_ENABLED"]:
         return "PARALLEL_AI_ENABLED is false in Runtime Config"
     if (k := kill_switch_reason(env, kill_file, no_paid)):
         return f"kill switch: {k}"
@@ -215,9 +218,14 @@ def _append_csv(row: PaidCall, path: Path = PAID_LOG) -> None:
                     row.result_count, row.new_articles, row.search_id, row.error])
 
 
-def parse_results(data: dict, row: PlannedQuery, run_id: int, window: DateSelection) -> list[RawArticle]:
-    """Results -> RawArticle (collection_method 'paid'). Exact-date filter on publish_date; no company is
-    asserted here (the tagger decides), and only a short excerpt is kept as the snippet."""
+def parse_results(data: dict, row: PlannedQuery, run_id: int, window: DateSelection,
+                  tagger=None) -> list[RawArticle]:
+    """Results -> RawArticle (collection_method 'paid'). Exact-date filter on publish_date.
+
+    A company is attached only when the entity tagger finds the queried company in the title or the
+    returned excerpts (verified mention); otherwise it is left for the normal tagger. Only a 300-character
+    excerpt is stored as the snippet.
+    """
     out: list[RawArticle] = []
     for r in data.get("results", []):
         url, pd_raw = r.get("url"), r.get("publish_date")
@@ -230,10 +238,16 @@ def parse_results(data: dict, row: PlannedQuery, run_id: int, window: DateSelect
         if not window.contains(published):
             continue
         excerpts = r.get("excerpts") or []
+        title = strip_html(r.get("title") or url)[:500]
+        verified = None
+        if tagger is not None:
+            tg = tagger.tag(title, strip_html(" ".join(excerpts))[:3000], domain_of(url))
+            if any(m.company_id == row.company_id and m.status == "accepted" for m in tg.matches):
+                verified = row.company_id
         out.append(RawArticle(
-            run_id=run_id, source_key=row.config_id, config_id=row.config_id, feed_id=None, company_id=None,
+            run_id=run_id, source_key=row.config_id, config_id=row.config_id, feed_id=None, company_id=verified,
             geography_id=row.geography_id, source_type="parallel_ai_fallback", collection_method="paid",
-            guid=url, title=strip_html(r.get("title") or url)[:500], url=url, canonical_url=canonicalize_url(url),
+            guid=url, title=title, url=url, canonical_url=canonicalize_url(url),
             source_name=domain_of(url), publisher_domain=domain_of(url),
             snippet=(strip_html(excerpts[0])[:SNIPPET_CHARS] or None) if excerpts else None,
             published_at=published.replace(tzinfo=None), query_language=row.language))
@@ -243,15 +257,20 @@ def parse_results(data: dict, row: PlannedQuery, run_id: int, window: DateSelect
 def run_fallback(wb: Workbook, store: Store, rows: list[PlannedQuery], window: DateSelection, run_id: int,
                  client: ParallelClient | None, triggers: tuple[str, ...] = DEFAULT_TRIGGERS,
                  no_paid: bool = False, env: dict | None = None, kill_file: Path = KILL_FILE,
-                 csv_path: Path | None = PAID_LOG) -> FallbackStats:
-    """Evaluate triggers, then call Parallel.ai for triggered rows until the daily cap is reached."""
+                 csv_path: Path | None = PAID_LOG, tagger=None, all_companies: bool = False) -> FallbackStats:
+    """Evaluate triggers, then call Parallel.ai for triggered rows until the daily cap is reached.
+
+    ``all_companies=True`` (explicit full run) skips the trigger rule and the PARALLEL_AI_ENABLED switch and
+    searches every given row; the daily cap, kill switches and call log still apply.
+    """
     rt = wb.runtime
     stats = FallbackStats(eligible_rows=len(rows), cap=int(rt["MAX_PARALLEL_REQUESTS_PER_DAY"]))
-    if (why := fallback_blocked_reason(wb, env, no_paid, kill_file)):
+    if (why := fallback_blocked_reason(wb, env, no_paid, kill_file, require_enabled=not all_companies)):
         stats.stopped_reason = why
         return stats
     stats.used_today_before = store.paid_calls_today()
-    reasons = evaluate_triggers(store, {r.company_id for r in rows}, window, triggers)
+    reasons = ({r.company_id: ["full_run:all_companies"] for r in rows} if all_companies
+               else evaluate_triggers(store, {r.company_id for r in rows}, window, triggers))
     todo = [r for r in rows if r.company_id in reasons]
     stats.triggered_rows = len(todo)
     if client is None:
@@ -282,7 +301,7 @@ def run_fallback(wb: Workbook, store: Store, rows: list[PlannedQuery], window: D
         stats.calls_made += 1
         fields: dict = {"http_status": status}
         if data is not None:
-            arts = parse_results(data, row, run_id, window)
+            arts = parse_results(data, row, run_id, window, tagger)
             new = store.add_articles(arts)
             fields.update(status="ok", result_count=len(data.get("results", [])), new_articles=new,
                           search_id=data.get("search_id"), usage=json.dumps(data.get("usage")))
