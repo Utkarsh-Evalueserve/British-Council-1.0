@@ -69,6 +69,7 @@ def test_attributed_search_result_is_tagged_and_exported(wb, tmp_path):
     from src.reporting.export import build_rows
     df = build_rows(store, wb, window=WIN)
     assert len(df) == 1 and df.iloc[0]["Company ID"] == "CAP-036" and df.iloc[0]["Collection Method"] == "paid"
+    assert df.iloc[0]["Matched Alias"] == "Duolingo"
 
 
 def test_full_cmd_refuses_without_key_and_asks_before_spending(wb, monkeypatch, capsys, tmp_path):

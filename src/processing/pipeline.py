@@ -54,7 +54,7 @@ def process_articles(store: Store, tagger: EntityTagger, geo: GeoTagger,
                     all(m.company_id != a.company_id for m in out.matches):
                 official = a.source_type == "official_site"     # own site = certain; search = verified mention
                 s.add(ArticleTag(
-                    article_id=a.id, company_id=a.company_id, matched_alias=a.source_name or a.publisher_domain or "",
+                    article_id=a.id, company_id=a.company_id, matched_alias=a.verified_alias or a.source_name or a.publisher_domain or "",
                     entity_type="Official source" if official else "Web search (verified mention)",
                     relationship_type="OFFICIAL_SOURCE" if official else "SEARCH_VERIFIED", matched_in="source",
                     confidence=1.0 if official else 0.9, status="accepted", review_flag=False,

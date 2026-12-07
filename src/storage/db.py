@@ -72,6 +72,7 @@ class RawArticle(Base):
     source_name: Mapped[str | None] = mapped_column(String(300))
     publisher_domain: Mapped[str | None] = mapped_column(String(300), index=True)
     snippet: Mapped[str | None] = mapped_column(Text)
+    verified_alias: Mapped[str | None] = mapped_column(Text)  # name found in a search result's excerpts
     published_at: Mapped[datetime | None] = mapped_column(DateTime)  # UTC
     query_language: Mapped[str | None] = mapped_column(String(20))
     # Phase 3 outputs (processing)

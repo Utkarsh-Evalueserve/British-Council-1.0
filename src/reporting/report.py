@@ -94,7 +94,10 @@ def build_report(store: Store, wb: Workbook, window: DateSelection, since: datet
         # ---- paid
         calls = s.scalars(select(PaidCall).where(PaidCall.called_at >= since)).all()
         ok = [c for c in calls if c.status == "ok"]
-        add("Parallel.ai (paid)", "Enabled in Runtime Config", "Yes" if wb.runtime["PARALLEL_AI_ENABLED"] else "No")
+        explicit = any((r.kind == "fallback" and "full web search" in (r.note or "")) for r in runs)
+        add("Parallel.ai (paid)", "Enabled in Runtime Config",
+            "Yes" if wb.runtime["PARALLEL_AI_ENABLED"] else
+            ("No (used explicitly by --full for this run)" if explicit else "No"))
         add("Parallel.ai (paid)", "Calls this period", f"{len(calls)} ({len(ok)} ok, {len(calls) - len(ok)} failed)")
         add("Parallel.ai (paid)", "Results returned / new articles stored",
             f"{sum(c.result_count or 0 for c in calls)} / {sum(c.new_articles or 0 for c in calls)}")

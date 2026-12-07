@@ -239,13 +239,14 @@ def parse_results(data: dict, row: PlannedQuery, run_id: int, window: DateSelect
             continue
         excerpts = r.get("excerpts") or []
         title = strip_html(r.get("title") or url)[:500]
-        verified = None
+        verified, alias = None, None
         if tagger is not None:
             tg = tagger.tag(title, strip_html(" ".join(excerpts))[:3000], domain_of(url))
-            if any(m.company_id == row.company_id and m.status == "accepted" for m in tg.matches):
-                verified = row.company_id
+            hit = next((m for m in tg.matches if m.company_id == row.company_id and m.status == "accepted"), None)
+            if hit is not None:
+                verified, alias = row.company_id, hit.matched_alias
         out.append(RawArticle(
-            run_id=run_id, source_key=row.config_id, config_id=row.config_id, feed_id=None, company_id=verified,
+            run_id=run_id, source_key=row.config_id, config_id=row.config_id, feed_id=None, company_id=verified, verified_alias=alias,
             geography_id=row.geography_id, source_type="parallel_ai_fallback", collection_method="paid",
             guid=url, title=title, url=url, canonical_url=canonicalize_url(url),
             source_name=domain_of(url), publisher_domain=domain_of(url),
