@@ -7,7 +7,7 @@ from src.collectors.official_site import (article_links, collect_official_sites,
                                           get_strategy, page_meta, parse_html)
 from src.planning.planner import PlannedQuery
 from src.storage.db import FetchLog, RawArticle, Store
-from tests.test_collector import FakeResp
+from tests.http_fakes import FakeResp
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
 Q = PlannedQuery("SC-9001", "CAP-036", "Duolingo", "GEO-001", "Global", "official_site", "High",

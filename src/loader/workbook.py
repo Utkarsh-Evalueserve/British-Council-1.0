@@ -238,12 +238,12 @@ def load_workbook(path: str | Path) -> Workbook:
     _check_enum(er, "Entity Relationships", "Active?", YESNO, errors)
 
     # Conditional requirements
-    need_q = sc[sc["Source Type"].isin(["google_news_rss", "parallel_ai_fallback"])]
+    need_q = sc[sc["Source Type"].isin(["parallel_ai_fallback"])]
     if need_q["Search Query"].isna().any():
         errors.append("Search Configuration: search/fallback rows with blank Search Query")
-    need_u = sc[sc["Source Type"].isin(["google_news_rss", "official_site"])]
+    need_u = sc[sc["Source Type"].isin(["official_site"])]
     if need_u["Source URL / Endpoint"].isna().any():
-        errors.append("Search Configuration: google_news_rss/official_site rows with blank Source URL")
+        errors.append("Search Configuration: official_site rows with blank Source URL")
     if cr["Source URL / Endpoint"].isna().any():
         errors.append("Code-Ready Master: blank Source URL / Endpoint")
     for col in ("Cadence Hours", "Lookback Days", "Max Results", "Timeout Seconds"):
@@ -305,11 +305,6 @@ def load_workbook(path: str | Path) -> Workbook:
                             "Config ID"])
     if set(cr["Config ID"]) != enabled_cr:
         warnings.append("Code-Ready Master Config IDs differ from enabled free-source Search Configuration rows")
-    en_pairs = set(zip(mx.loc[mx["Enabled by Default?"] == "Yes", "Company ID"],
-                       mx.loc[mx["Enabled by Default?"] == "Yes", "Geography ID"]))
-    gn = sc[(sc["Source Type"] == "google_news_rss") & (sc["Enabled by Default?"] == "Yes")]
-    if en_pairs != set(zip(gn["Company ID"], gn["Geography ID"])):
-        warnings.append("Enabled matrix pairs differ from enabled google_news_rss search configs")
     no_geo = int(cm["Inferred Target Geography IDs"].isna().sum())
     if no_geo:
         warnings.append(f"{no_geo} companies have no inferred target geography (global-only)")

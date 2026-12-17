@@ -3,8 +3,8 @@ from src.planning.planner import build_plan
 
 def test_full_plan_counts(wb):
     plan = build_plan(wb)
-    assert len(plan.queries) == 480
-    assert {q.source_type for q in plan.queries} == {"google_news_rss", "official_site"}
+    assert len(plan.queries) == 199
+    assert {q.source_type for q in plan.queries} == {"official_site"}
     assert plan.parallel_calls_estimate == 0
 
 

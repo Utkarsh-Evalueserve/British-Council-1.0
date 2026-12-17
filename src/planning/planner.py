@@ -79,12 +79,12 @@ def build_plan(wb: Workbook, groups: str | None = None, countries: str | None = 
     sc = sc[(sc["Enabled by Default?"] == "Yes") & sc["Company ID"].isin(active)]
 
     source_on = {
-        "google_news_rss": rt["GOOGLE_NEWS_RSS_ENABLED"],
         "official_site": rt["OFFICIAL_SITE_ENABLED"],
         "parallel_ai_fallback": rt["PARALLEL_AI_ENABLED"],
     }
     skipped = {s: int((sc["Source Type"] == s).sum()) for s, on in source_on.items() if not on}
-    sc = sc[sc["Source Type"].map(source_on)]
+    # Google News RSS was removed: any leftover google_news_rss rows in the workbook are ignored.
+    sc = sc[sc["Source Type"].map(source_on).fillna(False).astype(bool)]
     # Parallel rows are fallback-only: never part of the free-first run list.
     par = sc[sc["Source Type"] == "parallel_ai_fallback"]
     sc = sc[sc["Source Type"] != "parallel_ai_fallback"]
