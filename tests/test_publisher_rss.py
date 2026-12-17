@@ -7,7 +7,7 @@ from src.loader import WorkbookValidationError, load_workbook
 from src.planning.planner import PlannedFeed, build_plan
 from src.storage.db import RawArticle, Store
 from tests.fixtures_feed import NOW
-from tests.test_collector import ALLOW, FakeResp, FakeSession, fetcher
+from tests.http_fakes import ALLOW, FakeResp, FakeSession, fetcher
 
 F = PlannedFeed("PF-001", "Test Pub", "https://pub.example.com/feed/", "GEO-074", "en", "Medium", 24, 7, 100)
 
@@ -71,7 +71,7 @@ def test_planner_and_loader_feed_rules(wb, workbook_path, tmp_path):
 
 def test_check_feed_verdicts():
     from src.collectors.publisher_rss import check_feed
-    from tests.test_collector import FakeResp, FakeSession, fetcher, ALLOW
+    from tests.http_fakes import FakeResp, FakeSession, fetcher, ALLOW
     ok = check_feed(fetcher(FakeSession(ALLOW, [FakeResp(200, RSS)])), F, now=NOW)
     assert ok["verdict"] == "OK" and ok["items"] == 2
     assert check_feed(fetcher(FakeSession(ALLOW, [FakeResp(404)])), F)["verdict"] == "FAIL"

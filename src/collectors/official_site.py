@@ -20,7 +20,7 @@ import requests
 from src.planning.planner import PlannedFeed, PlannedQuery
 from src.processing.normalise import canonicalize_url, domain_of, parse_pub_date, strip_html
 from src.storage.db import FetchLog, RawArticle, SiteStrategy, Store, utcnow
-from .google_news_rss import CollectStats
+from .stats import CollectStats
 from .http import PoliteFetcher, RobotsDisallowed
 from .publisher_rss import parse_publisher_feed
 from .xmlutil import parse_xml

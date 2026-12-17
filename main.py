@@ -57,8 +57,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--countries", help="subset: comma-separated Geography IDs, ISO codes or names")
     p.add_argument("--collect", action="store_true",
                    help="run enabled google_news_rss queries (live network) and store results")
-    p.add_argument("--source", choices=["publisher_rss", "official_site", "all", "google_news_rss"], default="publisher_rss",
-                   help="free source to collect (google_news_rss is blocked by its robots.txt)")
+    p.add_argument("--source", choices=["publisher_rss", "official_site", "all"], default="publisher_rss",
+                   help="free source to collect (web search is done via Parallel.ai: see --full / --parallel)")
     p.add_argument("--db", default="sqlite:///data/news_monitor.sqlite", help="SQLAlchemy database URL")
     p.add_argument("--max-queries", type=int, default=0, help="safety cap on queries this run (0 = no cap)")
     p.add_argument("--show", type=int, default=25, help="queries to list in dry-run (0 = all)")
@@ -67,7 +67,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def run_collect(wb, args) -> int:
     """Phase 2: free collection (publisher RSS by default) for the plan or POC subset."""
-    from src.collectors.google_news_rss import collect_google_news
     from src.collectors.http import PoliteFetcher
     from src.collectors.publisher_rss import collect_publisher_feeds
     from src.storage.db import Store
@@ -87,7 +86,7 @@ def run_collect(wb, args) -> int:
     store = Store(args.db)
     run_id = store.start_run(f"source={args.source} dates={window.label()} groups={args.groups} countries={args.countries}",
                              kind="collect", dates_label=window.label())
-    from src.collectors.google_news_rss import CollectStats
+    from src.collectors.stats import CollectStats
     from src.collectors.official_site import collect_official_sites
     from src.collectors.publisher_rss import is_feed_due
 
@@ -112,14 +111,6 @@ def run_collect(wb, args) -> int:
         sites = sites[: args.max_queries] if args.max_queries else sites
         print(f"Collecting {len(sites)} official sites (first run also discovers each site's feed/sitemap)")
         add(collect_official_sites(sites, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], args.force, window))
-    if args.source == "google_news_rss":
-        if not rt["GOOGLE_NEWS_RSS_ENABLED"]:
-            print("GOOGLE_NEWS_RSS_ENABLED is false in Runtime Config.", file=sys.stderr)
-            return 3
-        queries = [q for q in plan.queries if q.source_type == "google_news_rss"]
-        queries = queries[: args.max_queries] if args.max_queries else queries
-        print(f"Collecting {len(queries)} google_news_rss queries")
-        add(collect_google_news(queries, fetcher, store, run_id, rt["MAX_RESULTS_PER_QUERY"], window))
     stats = total
     store.finish_run(run_id, {k: v for k, v in vars(stats).items() if k != "error_messages"})
     print(f"Run {run_id}: attempted={stats.queries_attempted} ok={stats.queries_ok} "

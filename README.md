@@ -100,7 +100,7 @@ when the program is updated; no data is lost.
 - **Polite and lawful:** robots.txt is checked on every request (including redirects); randomised delays, exponential
   backoff, a clear User-Agent. Logins, paywalls, 401/403 and CAPTCHAs are **never bypassed**. Only metadata is kept
   (title, URL, source, date, a snippet of at most 300 characters), never full article text.
-- Google News RSS is off by default because its robots.txt disallows it. A feed appearing in the workbook is a discovery
+- Google News RSS support has been removed; web search runs only through Parallel.ai. A feed appearing in the workbook is a discovery
   seed, not permission: check each publisher's terms (some, e.g. the BBC, restrict feeds to non-commercial use).
 - Retention: `python main.py --purge-old` shows what is older than `DATA_RETENTION_DAYS`; add `--yes` to delete it.
 
@@ -140,7 +140,7 @@ main.py                 command line entry point
 config/                 workbook, poc_subset.json, context_terms.txt, geo_aliases.csv
 src/loader/             read + validate the workbook (fails fast on key errors)
 src/planning/           what to run today (enabled rows, priority, cadence)
-src/collectors/         publisher_rss, official_site, google_news_rss (off), parallel_fallback, http (polite fetcher)
+src/collectors/         publisher_rss, official_site, parallel_fallback, http (polite fetcher)
 src/processing/         normalise, entity_tagger, geo_tagger, dedup, dates, pipeline
 src/storage/            SQLite via SQLAlchemy (portable to Postgres)
 src/reporting/          export (Excel/CSV) and run report
